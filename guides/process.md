@@ -1699,6 +1699,9 @@ The pure decision rows do not prove Windows end to end. They prove the decisions
   the fixture's own exit code, stdout, and stderr for a supplied detail, its own default when the
   caller omits one, and the argument vector reaching it unmodified; the exit-boundary fixture's
   listener identity and removal behavior.
+- [`tests/tree.test.ts`](../tests/tree.test.ts) — structural, statechart-transition, catalog,
+  rationale, real-instance parity, and planted negative-control proofs over
+  `tests/fixtures/matrices/process.md`.
 
 ## See also
 
