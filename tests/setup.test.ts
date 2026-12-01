@@ -4,7 +4,12 @@
 // content, so exact sizing and real `ArrayBuffer` identity are the contracts, not the encoding call.
 
 import { describe, expect, it } from 'vitest'
-import { encodeContent } from './setup.js'
+import {
+	createCallableSEAContext,
+	encodeContent,
+	SEAContextFixture,
+	SEAPathFixture,
+} from './setup.js'
 
 describe('setup', () => {
 	describe('encodeContent', () => {
@@ -22,6 +27,33 @@ describe('setup', () => {
 			expect(content).toBeInstanceOf(ArrayBuffer)
 			expect(content.byteLength).toBe(6)
 			expect(encodeContent('').byteLength).toBe(0)
+		})
+	})
+
+	describe('sea path fixture', () => {
+		it('stores and updates a path value', () => {
+			const fixture = new SEAPathFixture()
+			expect(fixture.value).toBe('')
+
+			fixture.value = '/tmp/sea-app'
+			expect(fixture.value).toBe('/tmp/sea-app')
+		})
+	})
+
+	describe('sea context fixture and callable context', () => {
+		it('constructs a class context fixture carrying the context id', () => {
+			const fixture = new SEAContextFixture()
+
+			expect(fixture).toBeInstanceOf(SEAContextFixture)
+			expect(fixture.id).toBe('context')
+		})
+
+		it('creates a callable context carrying the context id', () => {
+			const callable = createCallableSEAContext()
+
+			expect(typeof callable).toBe('function')
+			expect(callable()).toBeUndefined()
+			expect(callable.id).toBe('context')
 		})
 	})
 })

@@ -239,7 +239,7 @@ describe('helpers', () => {
 	})
 
 	describe('finalizeExecutable', () => {
-		it('atomically replaces an existing target', async () => {
+		it('replaces an existing target atomically', async () => {
 			await withTestDir(
 				{
 					'app.tmp': 'new content',
@@ -492,7 +492,7 @@ describe('helpers', () => {
 	})
 
 	describe('syncDirectory', () => {
-		it('does not throw for a real directory', async () => {
+		it('succeeds without throwing for a real directory', async () => {
 			await withTestDir(
 				{
 					'root/marker.txt': 'marker',

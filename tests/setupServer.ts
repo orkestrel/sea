@@ -3,16 +3,33 @@
 // here, never in `setup.ts`. Anchor every path to `WORKSPACE_ROOT` so the
 // runner's cwd never matters.
 
-import type { InjectorOptions, SEAOptions } from '@src/server'
+import type { InjectorOptions, SEAInterface, SEAOptions, SEAWindowsSignOptions } from '@src/server'
+import type {
+	Matrix,
+	MatrixCase,
+	MatrixValue,
+	StateScenario,
+	StateTransition,
+} from '@orkestrel/test'
 import type { ScratchInterface } from '@orkestrel/test/server'
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { resolveRoot } from '@orkestrel/test'
-import { createScratch, destroyScratch } from '@orkestrel/test/server'
+import {
+	buildMatrixSubjects,
+	filterMatrixDistinct,
+	parseMatrix,
+	resolveMatrix,
+	resolveRoot,
+} from '@orkestrel/test'
+import { createScratch, destroyScratch, readMatrix } from '@orkestrel/test/server'
 import {
 	alignELFNoteSize,
+	buildSignCommand,
+	createSEA,
 	ELF_CLASS_64,
 	ELF_DATA_LSB,
 	ELF_PT_NOTE,
+	isSEAError,
 	MACHO_LC_SEGMENT_64,
 	MACHO_MAGIC_64,
 	PE32_MAGIC,
@@ -20,6 +37,7 @@ import {
 	PE_MAGIC,
 	PE_SECTION_HEADER_SIZE,
 	PE_SIGNATURE,
+	SEA,
 } from '@src/server'
 
 export const WORKSPACE_ROOT = fileURLToPath(resolveRoot(import.meta))
@@ -981,4 +999,390 @@ export function buildSEAFuseFixture(fuse: string, value: string): Buffer {
 		Buffer.from(value, 'utf-8'),
 		Buffer.from('-padding-after'),
 	])
+}
+
+const MATRIX_DIRECTORY = new URL('tests/fixtures/matrices/', resolveRoot(import.meta))
+const SEA_MATRIX_FILE = new URL('tests/fixtures/matrices/sea.md', resolveRoot(import.meta))
+const SIGNING_MATRIX_FILE = new URL('tests/fixtures/matrices/signing.md', resolveRoot(import.meta))
+
+/** Lists all lifecycle states modeled for `SEA`. */
+export const SEA_STATES: readonly string[] = Object.freeze(['idle', 'done', 'error', 'destroyed'])
+
+/** Lists all lifecycle events modeled for `SEA`. */
+export const SEA_OPERATIONS: readonly string[] = Object.freeze([
+	'executeValid',
+	'executeInvalid',
+	'executeAborted',
+	'destroy',
+])
+
+/** Lists all operation outcomes modeled for `SEA`. */
+export const SEA_OUTCOMES: readonly string[] = Object.freeze([
+	'built',
+	'rejectedEntry',
+	'rejectedAbort',
+	'rejectedState',
+	'destroyed',
+])
+
+/** Maps prose concepts in `sea.md` to the condition columns that ground them. */
+export const SEA_SPOKEN_RULES: ReadonlyArray<
+	readonly [pattern: RegExp, fields: readonly string[]]
+> = Object.freeze([
+	[/\bbefore disposal\b|\bafter disposal\b/iu, ['from']],
+	[/\bexecutevalid\b|\bexecuteinvalid\b|\bexecuteaborted\b|\bcalling destroy\b/iu, ['event']],
+])
+
+/** Lists all certificate source configurations modeled in `signing.md`. */
+export const SIGNING_SOURCES: readonly string[] = Object.freeze([
+	'neither',
+	'file',
+	'thumbprint',
+	'both',
+])
+
+/** Lists all password configurations modeled in `signing.md`. */
+export const SIGNING_PASSWORDS: readonly string[] = Object.freeze(['absent', 'present'])
+
+/** Lists all timestamp URL configurations modeled in `signing.md`. */
+export const SIGNING_TIMESTAMPS: readonly string[] = Object.freeze([
+	'absent',
+	'http',
+	'https',
+	'invalid',
+])
+
+/** Lists all digest configurations modeled in `signing.md`. */
+export const SIGNING_DIGESTS: readonly string[] = Object.freeze([
+	'default',
+	'sha1',
+	'sha256',
+	'sha384',
+	'sha512',
+	'unsupported',
+])
+
+/** Maps prose concepts in `signing.md` to the condition columns that ground them. */
+export const SIGNING_SPOKEN_RULES: ReadonlyArray<
+	readonly [pattern: RegExp, fields: readonly string[]]
+> = Object.freeze([
+	[/\bsource\b|\bfile source\b|\bthumbprint source\b/iu, ['source']],
+	[/\bpassword\b/iu, ['password']],
+	[/\btimestamp\b/iu, ['timestamp']],
+	[/\bdigest\b/iu, ['digest']],
+])
+
+/** Names a modeled `SEA` lifecycle state. */
+export type SEALifecycleState = 'idle' | 'done' | 'error' | 'destroyed'
+
+/** Names a modeled `SEA` lifecycle event. */
+export type SEALifecycleEvent = 'executeValid' | 'executeInvalid' | 'executeAborted' | 'destroy'
+
+/** Names a modeled `SEA` operation outcome. */
+export type SEALifecycleOutcome =
+	| 'built'
+	| 'rejectedEntry'
+	| 'rejectedAbort'
+	| 'rejectedState'
+	| 'destroyed'
+
+function buildSigningOptions(
+	source: MatrixValue,
+	password: MatrixValue,
+	timestamp: MatrixValue,
+	digest: MatrixValue,
+): SEAWindowsSignOptions {
+	const filePart: Partial<SEAWindowsSignOptions> =
+		source === 'file' || source === 'both' ? { file: 'cert.pfx' } : {}
+	const thumbPart: Partial<SEAWindowsSignOptions> =
+		source === 'thumbprint' || source === 'both'
+			? { thumbprint: 'AABBCCDDEEFF00112233445566778899AABBCCDD' }
+			: {}
+	const passwordPart: Partial<SEAWindowsSignOptions> =
+		password === 'present' ? { password: 'secret' } : {}
+	const timestampPart: Partial<SEAWindowsSignOptions> =
+		timestamp === 'http'
+			? { timestamp: 'http://timestamp.example.test' }
+			: timestamp === 'https'
+				? { timestamp: 'https://timestamp.example.test' }
+				: timestamp === 'invalid'
+					? { timestamp: 'ftp://timestamp.example.test' }
+					: {}
+	const digestPart: Partial<SEAWindowsSignOptions> =
+		digest === 'default' ? {} : { digest: String(digest) }
+	return { ...filePart, ...thumbPart, ...passwordPart, ...timestampPart, ...digestPart }
+}
+
+/** Reads and parses the tracked `sea` Markdown decision matrix fixture. */
+export function readSEAMatrix(): Matrix {
+	return readMatrix(MATRIX_DIRECTORY, 'sea')
+}
+
+/** Reads and parses the tracked `signing` Markdown decision matrix fixture. */
+export function readSigningMatrix(): Matrix {
+	return readMatrix(MATRIX_DIRECTORY, 'signing')
+}
+
+/** Evaluates all 192 combinations of `signing.md` against real `buildSignCommand` calls. */
+export function collectSigningCases(): readonly MatrixCase[] {
+	const subjects = buildMatrixSubjects({
+		source: SIGNING_SOURCES,
+		password: SIGNING_PASSWORDS,
+		timestamp: SIGNING_TIMESTAMPS,
+		digest: SIGNING_DIGESTS,
+	})
+	const cases: MatrixCase[] = []
+	for (const subject of subjects) {
+		const options = buildSigningOptions(
+			subject.source ?? 'neither',
+			subject.password ?? 'absent',
+			subject.timestamp ?? 'absent',
+			subject.digest ?? 'default',
+		)
+		try {
+			const argv = buildSignCommand(options, 'dist/sea/app.exe')
+			const authFlag = argv.includes('/p')
+				? 'fileWithPassword'
+				: argv.includes('/f')
+					? 'file'
+					: 'thumbprint'
+			const timeFlag = argv.includes('/tr') ? 'timestamped' : 'omitted'
+			cases.push({
+				label: `${String(subject.source)}/${String(subject.password)}/${String(subject.timestamp)}/${String(subject.digest)}`,
+				subject,
+				observed: { verdict: 'accepted', authFlag, timeFlag },
+			})
+		} catch (error: unknown) {
+			const message = isSEAError(error) ? error.message : String(error)
+			const verdict = message.includes('timestamp')
+				? 'rejectedTimestamp'
+				: message.includes('digest')
+					? 'rejectedDigest'
+					: 'rejectedSource'
+			cases.push({
+				label: `${String(subject.source)}/${String(subject.password)}/${String(subject.timestamp)}/${String(subject.digest)}`,
+				subject,
+				observed: { verdict, authFlag: 'omitted', timeFlag: 'omitted' },
+			})
+		}
+	}
+	return filterMatrixDistinct(cases)
+}
+
+function readObservedSEAState(sea: SEAInterface): SEALifecycleState {
+	if (sea.emitter.destroyed) return 'destroyed'
+	if (sea.status === 'idle' || sea.status === 'done' || sea.status === 'error') return sea.status
+	throw new Error(`Unexpected SEA status: ${sea.status}`)
+}
+
+/** Holds the live `SEA` instance, scratch directory, and outcome for one statechart scenario run. */
+export class SEAScenarioContext {
+	readonly #useFactory: boolean
+	#scratch: ScratchInterface | undefined
+	#controller: AbortController | undefined
+	#sea: SEAInterface | undefined
+	#from: SEALifecycleState = 'idle'
+	#event: SEALifecycleEvent = 'destroy'
+	#outcome: SEALifecycleOutcome = 'destroyed'
+
+	constructor(useFactory = false) {
+		this.#useFactory = useFactory
+	}
+
+	/** Reads the recorded operation outcome from the last `act` step. */
+	get outcome(): SEALifecycleOutcome {
+		return this.#outcome
+	}
+
+	/** Reads the underlying `SEAInterface` once arranged. */
+	get sea(): SEAInterface | undefined {
+		return this.#sea
+	}
+
+	#buildInstance(options: SEAOptions): SEAInterface {
+		return this.#useFactory ? createSEA(options) : new SEA(options)
+	}
+
+	/** Arranges `SEA` into the requested `from` lifecycle state inside a temporary scratch directory. */
+	async arrange(from: SEALifecycleState): Promise<void> {
+		this.#from = from
+		const scratch = createScratch({
+			prefix: 'sea-matrix-',
+			files: { 'entry.cjs': "console.log('matrix')\n" },
+		})
+		const controller = new AbortController()
+		this.#scratch = scratch
+		this.#controller = controller
+		const sea = this.#buildInstance(
+			createSEAOptions({ root: scratch.path, signal: controller.signal }),
+		)
+		this.#sea = sea
+		if (from === 'idle') return
+		if (from === 'done') {
+			await sea.execute()
+			return
+		}
+		if (from === 'error') {
+			scratch.remove('entry.cjs')
+			await sea.execute().catch(() => {})
+			return
+		}
+		sea.destroy()
+	}
+
+	/** Executes one lifecycle event against the arranged `SEA` instance. */
+	async act(event: SEALifecycleEvent): Promise<void> {
+		this.#event = event
+		if (this.#scratch === undefined || this.#controller === undefined || this.#sea === undefined) {
+			throw new Error('SEAScenarioContext must be arranged before act')
+		}
+		if (event === 'destroy') {
+			this.#sea.destroy()
+			this.#outcome = 'destroyed'
+			return
+		}
+		if (event === 'executeValid') {
+			this.#scratch.write('entry.cjs', "console.log('matrix')\n")
+		} else if (event === 'executeInvalid') {
+			this.#scratch.remove('entry.cjs')
+		} else {
+			this.#scratch.write('entry.cjs', "console.log('matrix')\n")
+			this.#controller.abort()
+		}
+		try {
+			await this.#sea.execute()
+			this.#outcome = 'built'
+		} catch (error: unknown) {
+			if (!isSEAError(error)) throw error
+			if (error.code === 'ENTRY') this.#outcome = 'rejectedEntry'
+			else if (error.code === 'ABORT') this.#outcome = 'rejectedAbort'
+			else if (error.code === 'STATE') this.#outcome = 'rejectedState'
+			else throw error
+		}
+	}
+
+	/** Asserts that `SEA` reached `to` and matched the matrix outcome, then cleans up. */
+	async assert(to: SEALifecycleState, matrix: Matrix): Promise<void> {
+		try {
+			const expected = resolveMatrix(matrix, { from: this.#from, event: this.#event }, 'today')
+			if (expected.to !== to || expected.outcome !== this.#outcome) {
+				throw new Error(
+					`Matrix mismatch for (${this.#from}, ${this.#event}): expected ${JSON.stringify(expected)}, got to=${to}, outcome=${this.#outcome}`,
+				)
+			}
+			if (this.#sea === undefined) throw new Error('Expected SEA instance in assert')
+			const observed = readObservedSEAState(this.#sea)
+			if (observed !== to) {
+				throw new Error(
+					`State mismatch for (${this.#from}, ${this.#event}): expected ${to}, observed ${observed}`,
+				)
+			}
+		} finally {
+			this.#sea?.destroy()
+			if (this.#scratch !== undefined) await destroyScratch(this.#scratch)
+		}
+	}
+}
+
+function narrowSEAState(value: string): SEALifecycleState {
+	if (value === 'idle' || value === 'done' || value === 'error' || value === 'destroyed') {
+		return value
+	}
+	throw new Error(`Invalid SEA state: ${value}`)
+}
+
+function narrowSEAEvent(value: string): SEALifecycleEvent {
+	if (
+		value === 'executeValid' ||
+		value === 'executeInvalid' ||
+		value === 'executeAborted' ||
+		value === 'destroy'
+	) {
+		return value
+	}
+	throw new Error(`Invalid SEA event: ${value}`)
+}
+
+/** Builds typed `StateTransition` records for all 16 `(from × event)` cells in `sea.md`. */
+export function buildSEATransitions(): ReadonlyArray<
+	StateTransition<SEALifecycleState, SEALifecycleEvent>
+> {
+	const matrix = readSEAMatrix()
+	return SEA_STATES.flatMap((fromValue) =>
+		SEA_OPERATIONS.map((eventValue) => {
+			const from = narrowSEAState(fromValue)
+			const event = narrowSEAEvent(eventValue)
+			const resolved = resolveMatrix(matrix, { from, event }, 'today')
+			return {
+				name: `${from} --(${event})--> ${String(resolved.to)}`,
+				from,
+				event,
+				to: narrowSEAState(String(resolved.to)),
+			}
+		}),
+	)
+}
+
+/** Builds executable `StateScenario` records covering all 16 `SEA` transitions. */
+export function buildSEAScenarios(): ReadonlyArray<
+	StateScenario<SEALifecycleState, SEALifecycleEvent, SEAScenarioContext>
+> {
+	const matrix = readSEAMatrix()
+	return buildSEATransitions().map((transition) => ({
+		transition,
+		async arrange(context, state) {
+			await context.arrange(state)
+		},
+		async act(context, event) {
+			await context.act(event)
+		},
+		async assert(context, state) {
+			await context.assert(state, matrix)
+		},
+	}))
+}
+
+/** Creates a fresh `SEAScenarioContext` alternating between `new SEA(...)` and `createSEA(...)`. */
+export function createSEAScenarioContext(index = 0): SEAScenarioContext {
+	return new SEAScenarioContext(index % 2 === 1)
+}
+
+/** Executes all 16 `(from × event)` transitions against real `SEA` instances and returns distinct `MatrixCase` rows. */
+export async function collectSEACases(): Promise<readonly MatrixCase[]> {
+	const matrix = readSEAMatrix()
+	const transitions = buildSEATransitions()
+	const cases: MatrixCase[] = []
+	for (const [index, transition] of transitions.entries()) {
+		const context = createSEAScenarioContext(index)
+		await context.arrange(transition.from)
+		await context.act(transition.event)
+		await context.assert(transition.to, matrix)
+		cases.push({
+			label: transition.name,
+			subject: { from: transition.from, event: transition.event },
+			observed: { to: transition.to, outcome: context.outcome },
+		})
+	}
+	return filterMatrixDistinct(cases)
+}
+
+/** Appends a raw Markdown rule line to the `sea` matrix text (optionally dropping row ids) and re-parses it. */
+export function appendRawSEAMatrixRow(rawLine: string, dropIds: readonly string[] = []): Matrix {
+	const lines = readFileSync(SEA_MATRIX_FILE, 'utf8')
+		.trimEnd()
+		.split(/\r?\n/u)
+		.filter((line) => !dropIds.some((id) => line.startsWith(`| ${id} `)))
+	return parseMatrix('sea', `${lines.join('\n')}\n${rawLine}\n`)
+}
+
+/** Appends a raw Markdown rule line to the `signing` matrix text (optionally dropping row ids) and re-parses it. */
+export function appendRawSigningMatrixRow(
+	rawLine: string,
+	dropIds: readonly string[] = [],
+): Matrix {
+	const lines = readFileSync(SIGNING_MATRIX_FILE, 'utf8')
+		.trimEnd()
+		.split(/\r?\n/u)
+		.filter((line) => !dropIds.some((id) => line.startsWith(`| ${id} `)))
+	return parseMatrix('signing', `${lines.join('\n')}\n${rawLine}\n`)
 }

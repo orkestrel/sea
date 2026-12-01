@@ -104,7 +104,7 @@ describe('Injector', () => {
 		})
 	})
 
-	describe('ELF injection', () => {
+	describe('elf injection', () => {
 		it('injects a PT_NOTE that is reachable via a mapped PT_LOAD (memory-residency invariant)', async () => {
 			await withTestDir({}, async (scratch) => {
 				const executable = join(scratch.path, 'test')
@@ -172,7 +172,7 @@ describe('Injector', () => {
 		})
 	})
 
-	describe('Mach-O injection', () => {
+	describe('mach-o injection', () => {
 		it('injects a NODE_SEA segment placed immediately before a relocated __LINKEDIT ending at EOF', async () => {
 			await withTestDir({}, async (scratch) => {
 				const executable = join(scratch.path, 'test')
@@ -362,7 +362,7 @@ describe('Injector', () => {
 		})
 	})
 
-	describe('PE injection', () => {
+	describe('pe injection', () => {
 		it('recomputes a valid PE checksum after injecting a resource', async () => {
 			await withTestDir({}, async (scratch) => {
 				const executable = join(scratch.path, 'test.exe')

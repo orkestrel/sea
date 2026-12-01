@@ -7,8 +7,25 @@ import type { SEACompressionManifest } from '@src/server'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { createSEA, isSEAError, SEA } from '@src/server'
-import { requireValue } from '@orkestrel/test'
-import { createSEAOptions, withTestDir } from './setupServer.js'
+import {
+	buildMatrixSubjects,
+	executeScenarios,
+	renderMatrixFindings,
+	requireValue,
+	scanMatrixCases,
+	scanMatrixIdle,
+	scanMatrixSilent,
+} from '@orkestrel/test'
+import {
+	buildSEAScenarios,
+	collectSEACases,
+	createSEAOptions,
+	createSEAScenarioContext,
+	readSEAMatrix,
+	SEA_OPERATIONS,
+	SEA_STATES,
+	withTestDir,
+} from './setupServer.js'
 
 describe('sea integration', () => {
 	it('builds a single executable application end-to-end', async () => {
@@ -211,5 +228,26 @@ describe('sea integration', () => {
 				sea.destroy()
 			},
 		)
+	}, 120000)
+
+	it('verifies all 16 real SEA lifecycle transitions against the sea matrix', async () => {
+		const matrix = readSEAMatrix()
+		const subjects = buildMatrixSubjects({ from: SEA_STATES, event: SEA_OPERATIONS })
+		const cases = await collectSEACases()
+
+		expect(cases).toHaveLength(16)
+		expect(renderMatrixFindings(scanMatrixIdle(matrix, subjects, 'today'))).toBe('')
+		expect(renderMatrixFindings(scanMatrixSilent(matrix, subjects, 'to', 'today'))).toBe('')
+		expect(renderMatrixFindings(scanMatrixSilent(matrix, subjects, 'outcome', 'today'))).toBe('')
+		expect(renderMatrixFindings(scanMatrixCases(matrix, cases, 'today'))).toBe('')
+		expect(renderMatrixFindings(scanMatrixCases(matrix, cases, 'ruled'))).toBe('')
+	}, 120000)
+
+	it('drives all 16 SEA StateScenario transitions sequentially through executeScenarios', async () => {
+		const scenarios = buildSEAScenarios()
+
+		await executeScenarios(scenarios, () => createSEAScenarioContext())
+
+		expect(scenarios).toHaveLength(16)
 	}, 120000)
 })

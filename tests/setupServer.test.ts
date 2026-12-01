@@ -11,12 +11,21 @@ import { isAbsolute, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { SEAPathFixture } from './setup.js'
 import {
+	appendRawSEAMatrixRow,
+	appendRawSigningMatrixRow,
 	buildElfFixture,
 	buildFatMachoFixture,
 	buildMachoFixture,
 	buildPeFixture,
+	buildSEAFuseFixture,
+	buildSEAScenarios,
+	buildSEATransitions,
+	collectSEACases,
+	collectSigningCases,
+	computeSEAImageChecksum,
 	createInjectorOptions,
 	createSEAOptions,
+	createSEAScenarioContext,
 	findElfNotes,
 	findMachoSection,
 	parseElfProgramHeaders,
@@ -24,13 +33,24 @@ import {
 	parseMachoSegments,
 	parsePeResourceLeaves,
 	readPeResourceString,
+	readSEAMatrix,
+	readSigningMatrix,
+	SEA_OPERATIONS,
+	SEA_OUTCOMES,
+	SEA_SPOKEN_RULES,
+	SEA_STATES,
+	SIGNING_DIGESTS,
+	SIGNING_PASSWORDS,
+	SIGNING_SOURCES,
+	SIGNING_SPOKEN_RULES,
+	SIGNING_TIMESTAMPS,
 	walkPeResourceDirectory,
 	withTestDir,
 	WORKSPACE_ROOT,
 } from './setupServer.js'
 
 describe('setupServer', () => {
-	describe('WORKSPACE_ROOT', () => {
+	describe('workspace root', () => {
 		it('anchors an absolute path at the directory holding this package manifest', () => {
 			expect(isAbsolute(WORKSPACE_ROOT)).toBe(true)
 
@@ -433,6 +453,83 @@ describe('setupServer', () => {
 			expect(buf.readUInt32BE(4)).toBe(1) // nfat_arch
 			expect(buf.readUInt32LE(0)).not.toBe(0xfeedfacf)
 			expect(buf.readUInt16LE(0)).not.toBe(0x5a4d)
+		})
+	})
+
+	describe('computeSEAImageChecksum and buildSEAFuseFixture', () => {
+		it('computes the PE image checksum skipping the checksum field words', () => {
+			const buf = Buffer.from([0x01, 0x00, 0xff, 0xff, 0xff, 0xff, 0x02, 0x00])
+
+			expect(computeSEAImageChecksum(buf, 2)).toBe(3 + buf.length)
+		})
+
+		it('wraps the sentinel fuse and value in surrounding padding', () => {
+			const buf = buildSEAFuseFixture('NODE_SEA_FUSE', ':0')
+
+			expect(buf.toString('utf-8')).toBe('padding-before-fuse-NODE_SEA_FUSE:0-padding-after')
+		})
+	})
+
+	describe('sea and signing matrix catalogs and helpers', () => {
+		it('reads sea and signing matrices with zero parse findings', () => {
+			const seaMatrix = readSEAMatrix()
+			const signingMatrix = readSigningMatrix()
+
+			expect(seaMatrix.scope).toBe('sea')
+			expect(seaMatrix.findings).toEqual([])
+			expect(seaMatrix.rows).toHaveLength(5)
+			expect(signingMatrix.scope).toBe('signing')
+			expect(signingMatrix.findings).toEqual([])
+			expect(signingMatrix.rows).toHaveLength(9)
+		})
+
+		it('exports frozen matrix catalogs and evaluates signing cases', () => {
+			expect(Object.isFrozen(SEA_STATES)).toBe(true)
+			expect(Object.isFrozen(SEA_OPERATIONS)).toBe(true)
+			expect(Object.isFrozen(SEA_OUTCOMES)).toBe(true)
+			expect(Object.isFrozen(SEA_SPOKEN_RULES)).toBe(true)
+			expect(Object.isFrozen(SIGNING_SOURCES)).toBe(true)
+			expect(Object.isFrozen(SIGNING_PASSWORDS)).toBe(true)
+			expect(Object.isFrozen(SIGNING_TIMESTAMPS)).toBe(true)
+			expect(Object.isFrozen(SIGNING_DIGESTS)).toBe(true)
+			expect(Object.isFrozen(SIGNING_SPOKEN_RULES)).toBe(true)
+			expect(buildSEATransitions()).toHaveLength(16)
+			expect(buildSEAScenarios()).toHaveLength(16)
+			expect(collectSigningCases()).toHaveLength(192)
+		})
+
+		it('drives SEAScenarioContext across fast error and destroy transitions', async () => {
+			const matrix = readSEAMatrix()
+			const context = createSEAScenarioContext(1)
+
+			await context.arrange('idle')
+			await context.act('executeInvalid')
+			await context.assert('error', matrix)
+
+			expect(context.outcome).toBe('rejectedEntry')
+			expect(context.sea?.emitter.destroyed).toBe(true)
+		})
+
+		it('collects all 16 real SEA cases through collectSEACases', async () => {
+			const cases = await collectSEACases()
+
+			expect(cases).toHaveLength(16)
+		}, 60_000)
+
+		it('appends raw rows and drops named ids in sea and signing matrices', () => {
+			const seaBase = readSEAMatrix()
+			const seaMutated = appendRawSEAMatrixRow(
+				'| sea-999 | orphan | destroy | orphan | destroyed | Orphaned loop. | holds | |',
+				['sea-1'],
+			)
+			const signingBase = readSigningMatrix()
+			const signingMutated = appendRawSigningMatrixRow(
+				'| signing-999 | | | | | rejectedSource | omitted | omitted | Wildcard conflict. | holds | |',
+				['signing-1'],
+			)
+
+			expect(seaMutated.rows).toHaveLength(seaBase.rows.length)
+			expect(signingMutated.rows).toHaveLength(signingBase.rows.length)
 		})
 	})
 })
