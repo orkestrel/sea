@@ -1205,6 +1205,8 @@ adds it to a run whose command line names the reporters.
 | `PROGRESS_MESSAGE_LIMIT`      | const | `300`                                        | Caps the characters a progress error message keeps.                                                               |
 | `PROGRESS_BRAND`              | const | `unique symbol`                              | Keys the brand every `ProgressReporter` carries, registered so that each copy of this package reads the same key. |
 | `PROGRESS_LABELS`             | const | `Readonly<Record<ProgressRelation, string>>` | Names the label a rendered progress reading prints for each failure relation.                                     |
+| `PROGRESS_STATES`             | const | `readonly ProgressState[]`                   | Lists every run state a progress reading can report.                                                              |
+| `PROGRESS_RELATIONS`          | const | `readonly ProgressRelation[]`                | Lists every failure bail relation a progress reading assigns.                                                     |
 
 #### Validators
 
