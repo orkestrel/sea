@@ -162,62 +162,106 @@ export interface ELFProgramHeader {
 }
 
 /**
+ * Holds the identifier of one PE resource directory level.
+ *
+ * @remarks
+ * Projects a PE `IMAGE_RESOURCE_DIRECTORY` entry's integer identifier onto
+ * `id` and its optional string name onto `name` when the entry is named.
+ */
+export interface PEResourceKey {
+	readonly id: number
+	readonly name: string | undefined
+}
+
+/**
+ * Holds the RVA and byte count of a PE resource data entry.
+ *
+ * @remarks
+ * Projects the `OffsetToData` and `Size` fields of a PE
+ * `IMAGE_RESOURCE_DATA_ENTRY` structure onto `rva` and `size`.
+ */
+export interface PEResourceSlice {
+	readonly rva: number
+	readonly size: number
+}
+
+/**
  * Holds one leaf of a PE resource directory tree.
  *
  * @remarks
  * Flattens the path a resource takes through the three directory levels of the PE
  * `IMAGE_RESOURCE_DIRECTORY` tree — type, name, language — onto the
- * `IMAGE_RESOURCE_DATA_ENTRY` it ends at. A level identifies its entry either by
- * integer id or by name, so `typeId` and `nameId` carry the integer form and
- * `typeName` and `nameName` the named form, whichever the entry used. `dataRVA` and
- * `dataSize` are the data entry's `OffsetToData` and `Size` fields.
+ * `IMAGE_RESOURCE_DATA_ENTRY` it ends at. `category` carries the level-0 type
+ * key and `entry` carries the level-1 name key, each holding an integer `id`
+ * and an optional `name`. `codepage` is `CodePage`, and `slice` projects
+ * `OffsetToData` and `Size` onto `rva` and `size`.
  */
 export interface PEResourceLeaf {
-	readonly typeId: number
-	readonly typeName: string | undefined
-	readonly nameId: number
-	readonly nameName: string | undefined
+	readonly category: PEResourceKey
+	readonly entry: PEResourceKey
 	readonly language: number
-	readonly codePage: number
-	readonly dataRVA: number
-	readonly dataSize: number
+	readonly codepage: number
+	readonly slice: PEResourceSlice
 }
 
 /**
  * Holds one language entry of a PE resource name directory.
  *
  * @remarks
- * `leafIndex` addresses the {@link PEResourceLeaf} this entry's bytes come from,
- * within the leaf list the injector gathered from the original executable. A
- * `leafIndex` of `-1` marks the entry the injector is adding, whose bytes are
- * streamed from the blob file rather than copied from an existing leaf.
+ * `leaf` indexes the {@link PEResourceLeaf} this entry's bytes come from
+ * within the leaf list gathered from the original executable, and `size` and
+ * `codepage` project the PE `IMAGE_RESOURCE_DATA_ENTRY` `Size` and `CodePage`
+ * fields. A `leaf` of `-1` marks the entry the injector is adding, whose bytes
+ * are streamed from the blob file rather than copied from an existing leaf.
  */
 export interface PEResourceEntry {
 	readonly language: number
-	readonly codePage: number
-	readonly leafIndex: number
-	readonly dataSize: number
+	readonly codepage: number
+	readonly leaf: number
+	readonly size: number
+}
+
+/**
+ * Holds the virtual address span of a PE section.
+ *
+ * @remarks
+ * Projects the `VirtualAddress` and `Misc.VirtualSize` fields of a PE
+ * `IMAGE_SECTION_HEADER` structure onto `address` and `size`.
+ */
+export interface PESectionRegion {
+	readonly address: number
+	readonly size: number
+}
+
+/**
+ * Holds the raw file-byte span of a PE section.
+ *
+ * @remarks
+ * Projects the `PointerToRawData` and `SizeOfRawData` fields of a PE
+ * `IMAGE_SECTION_HEADER` structure onto `offset` and `size`.
+ */
+export interface PESectionSlice {
+	readonly offset: number
+	readonly size: number
 }
 
 /**
  * Holds one PE section table entry.
  *
  * @remarks
- * Transliterates the PE `IMAGE_SECTION_HEADER` structure: `name` is `Name` with its
- * NUL padding stripped, `virtualSize` is `Misc.VirtualSize`, `virtualAddress` is
- * `VirtualAddress`, `rawSize` is `SizeOfRawData`, `rawOffset` is
- * `PointerToRawData`, and `characteristics` is `Characteristics`. `headerOffset` is
- * not a header field: it records the file offset the entry was read from, so a
- * later write lands on the same bytes.
+ * Projects the PE `IMAGE_SECTION_HEADER` structure: `name` is `Name` with its
+ * trailing NUL padding stripped, `virtual` maps `VirtualAddress` and
+ * `Misc.VirtualSize`, `raw` maps `PointerToRawData` and `SizeOfRawData`, and
+ * `characteristics` is `Characteristics`. `offset` is not a header field: it
+ * records the file offset the entry was read from, so a later write lands on
+ * the same bytes.
  */
 export interface PESection {
 	readonly name: string
-	readonly virtualSize: number
-	readonly virtualAddress: number
-	readonly rawSize: number
-	readonly rawOffset: number
+	readonly virtual: PESectionRegion
+	readonly raw: PESectionSlice
 	readonly characteristics: number
-	readonly headerOffset: number
+	readonly offset: number
 }
 
 /**

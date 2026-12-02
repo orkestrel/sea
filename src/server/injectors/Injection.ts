@@ -97,7 +97,7 @@ export class Injection {
 		}
 
 		// The checksum must be the TRUE last PE write — computed after the
-		// sentinel-fuse byte flip above — or an unsigned build ships a stale
+		// sentinel-fuse byte flip in the preceding step — or an unsigned build ships a stale
 		// checksum that doesn't cover the fuse mutation.
 		if (peOptionalOffset !== undefined) {
 			this.#patchChecksum(peOptionalOffset)
@@ -194,12 +194,10 @@ export class Injection {
 
 				sections.push({
 					name,
-					virtualSize,
-					virtualAddress,
-					rawSize,
-					rawOffset,
+					virtual: { address: virtualAddress, size: virtualSize },
+					raw: { offset: rawOffset, size: rawSize },
 					characteristics,
-					headerOffset: off,
+					offset: off,
 				})
 
 				if (
@@ -213,7 +211,7 @@ export class Injection {
 			// --- Check space for a new section header entry ---
 			const sectionTableEnd = sectionTableOffset + numberOfSections * PE_SECTION_HEADER_SIZE
 			const firstSectionFileOffset = sections.reduce(
-				(min, s) => (s.rawOffset > 0 && s.rawOffset < min ? s.rawOffset : min),
+				(min, s) => (s.raw.offset > 0 && s.raw.offset < min ? s.raw.offset : min),
 				Infinity,
 			)
 			const availableHeaderSpace = firstSectionFileOffset - sectionTableEnd
@@ -238,7 +236,7 @@ export class Injection {
 				if (rsrc !== undefined) {
 					this.#parseResourceDirectory(
 						fd,
-						rsrc.rawOffset,
+						rsrc.raw.offset,
 						existingResourceRVA,
 						0,
 						existingLeaves,
@@ -256,8 +254,8 @@ export class Injection {
 			const upperName = this.#options.resource.toUpperCase()
 			const filteredLeaves = existingLeaves.filter((leaf) => {
 				if (!overwrite) return true
-				if (leaf.typeId !== PE_RT_RCDATA) return true
-				return leaf.nameName?.toUpperCase() !== upperName
+				if (leaf.category.id !== PE_RT_RCDATA) return true
+				return leaf.entry.name?.toUpperCase() !== upperName
 			})
 
 			// --- Read existing resource data ---
@@ -267,10 +265,10 @@ export class Injection {
 				const leaf = filteredLeaves[i]
 				if (leaf === undefined) continue
 				// Convert data RVA to file offset
-				const fileOffset = this.#rvaToFileOffset(leaf.dataRVA, sections)
+				const fileOffset = this.#rvaToFileOffset(leaf.slice.rva, sections)
 				if (fileOffset >= 0) {
-					const buf = Buffer.alloc(leaf.dataSize)
-					readSync(fd, buf, 0, leaf.dataSize, fileOffset)
+					const buf = Buffer.alloc(leaf.slice.size)
+					readSync(fd, buf, 0, leaf.slice.size, fileOffset)
 					leafDataMap.set(i, buf)
 				}
 			}
@@ -295,7 +293,7 @@ export class Injection {
 			// --- Determine new section placement ---
 			// Virtual address: highest VA end of all sections, aligned
 			const highestVaEnd = sections.reduce((highest, s) => {
-				const end = s.virtualAddress + Math.max(s.virtualSize, s.rawSize)
+				const end = s.virtual.address + Math.max(s.virtual.size, s.raw.size)
 				return end > highest ? end : highest
 			}, 0)
 			const newVa = alignTo(highestVaEnd, sectionAlignment)
@@ -452,14 +450,11 @@ export class Injection {
 				const language = depth === 2 ? entryId : 0
 
 				leaves.push({
-					typeId,
-					typeName,
-					nameId,
-					nameName,
+					category: { id: typeId, name: typeName },
+					entry: { id: nameId, name: nameName },
 					language,
-					codePage,
-					dataRVA,
-					dataSize,
+					codepage: codePage,
+					slice: { rva: dataRVA, size: dataSize },
 				})
 			}
 		}
@@ -481,9 +476,9 @@ export class Injection {
 
 	#rvaToFileOffset(rva: number, sections: readonly PESection[]): number {
 		for (const s of sections) {
-			const sectionEnd = s.virtualAddress + Math.max(s.virtualSize, s.rawSize)
-			if (rva >= s.virtualAddress && rva < sectionEnd) {
-				return rva - s.virtualAddress + s.rawOffset
+			const sectionEnd = s.virtual.address + Math.max(s.virtual.size, s.raw.size)
+			if (rva >= s.virtual.address && rva < sectionEnd) {
+				return rva - s.virtual.address + s.raw.offset
 			}
 		}
 		return -1
@@ -505,9 +500,11 @@ export class Injection {
 			const leaf = existingLeaves[i]
 			if (leaf === undefined) continue
 			const typeKey =
-				leaf.typeName !== undefined ? `n:${leaf.typeName}` : `i:${String(leaf.typeId)}`
+				leaf.category.name !== undefined
+					? `n:${leaf.category.name}`
+					: `i:${String(leaf.category.id)}`
 			const nameKey =
-				leaf.nameName !== undefined ? `n:${leaf.nameName}` : `i:${String(leaf.nameId)}`
+				leaf.entry.name !== undefined ? `n:${leaf.entry.name}` : `i:${String(leaf.entry.id)}`
 
 			const typeMap = tree.get(typeKey) ?? new Map()
 			tree.set(typeKey, typeMap)
@@ -515,9 +512,9 @@ export class Injection {
 			typeMap.set(nameKey, langArr)
 			langArr.push({
 				language: leaf.language,
-				codePage: leaf.codePage,
-				leafIndex: i,
-				dataSize: leaf.dataSize,
+				codepage: leaf.codepage,
+				leaf: i,
+				size: leaf.slice.size,
 			})
 		}
 
@@ -530,9 +527,9 @@ export class Injection {
 		typeMap.set(blobNameKey, [
 			{
 				language: 0,
-				codePage: 0,
-				leafIndex: -1, // -1 signals "this is the blob"
-				dataSize: blobSize,
+				codepage: 0,
+				leaf: -1, // -1 signals "this is the blob"
+				size: blobSize,
 			},
 		])
 
@@ -564,9 +561,9 @@ export class Injection {
 
 		const allStrings: Array<{ key: string; value: string }> = []
 		const allLeafEntries: Array<{
-			leafIndex: number
-			dataSize: number
-			codePage: number
+			leaf: number
+			size: number
+			codepage: number
 		}> = []
 
 		for (const [typeKey, nameMap] of tree) {
@@ -595,9 +592,9 @@ export class Injection {
 
 				for (const entry of langEntries) {
 					allLeafEntries.push({
-						leafIndex: entry.leafIndex,
-						dataSize: entry.dataSize,
-						codePage: entry.codePage,
+						leaf: entry.leaf,
+						size: entry.size,
+						codepage: entry.codepage,
 					})
 				}
 			}
@@ -608,16 +605,16 @@ export class Injection {
 
 		// Phase 2: Calculate data region (existing leaves + blob)
 		this.#dataRegionOffset = 0
-		const leafFileOffsets = new Map<number, number>() // leafIndex → offset within data region
+		const leafFileOffsets = new Map<number, number>() // leaf → offset within data region
 
 		for (const i of Array.prototype.keys.call(allLeafEntries)) {
 			const entry = allLeafEntries[i]
 			if (entry === undefined) continue
-			if (entry.leafIndex === -1) continue // blob handled separately
+			if (entry.leaf === -1) continue // blob handled separately
 
-			const data = leafDataMap.get(entry.leafIndex)
+			const data = leafDataMap.get(entry.leaf)
 			if (data !== undefined) {
-				leafFileOffsets.set(entry.leafIndex, this.#dataRegionOffset)
+				leafFileOffsets.set(entry.leaf, this.#dataRegionOffset)
 				this.#dataRegionOffset += alignTo(data.length, 4)
 			}
 		}
@@ -752,20 +749,20 @@ export class Injection {
 					// Write the data entry
 					// DataRVA — placeholder, will be fixed up with actual VA
 					const resolvedOffset =
-						entry.leafIndex === -1 ? blobDataOffset : leafFileOffsets.get(entry.leafIndex)
+						entry.leaf === -1 ? blobDataOffset : leafFileOffsets.get(entry.leaf)
 					if (resolvedOffset === undefined) {
 						throw new SEAError('INJECT', 'unresolvable resource RVA', {
 							executable: this.#options.executable,
-							leafIndex: entry.leafIndex,
+							leaf: entry.leaf,
 						})
 					}
 					const dataOffset = headerSize + resolvedOffset
 
-					// Store as relative offset from section start for now;
+					// Store as relative offset from section start initially;
 					// #fixupDataEntries will add the section VA
 					buf.writeUInt32LE(dataOffset, this.#dataEntryPos) // DataRVA (placeholder)
-					buf.writeUInt32LE(entry.dataSize, this.#dataEntryPos + 4) // Size
-					buf.writeUInt32LE(entry.codePage, this.#dataEntryPos + 8) // CodePage
+					buf.writeUInt32LE(entry.size, this.#dataEntryPos + 4) // Size
+					buf.writeUInt32LE(entry.codepage, this.#dataEntryPos + 8) // CodePage
 					buf.writeUInt32LE(0, this.#dataEntryPos + 12) // Reserved
 					this.#dataEntryPos += PE_RESOURCE_DATA_ENTRY_SIZE
 				}
@@ -877,10 +874,9 @@ export class Injection {
 	// ELF Injection
 	// =========================================================================
 	//
-	// Strategy: append a PT_NOTE segment to the ELF. The note contains
-	// the resource name and blob data. We find an existing PT_NOTE in the
-	// program header table and repurpose it, or find space in the phdr
-	// table for a new entry.
+	// Strategy: append a PT_LOAD + PT_NOTE pair carrying the resource name and
+	// blob data, neutralize any existing NODE_SEA* PT_NOTE entries, and write
+	// the enlarged program header table after the note.
 	//
 	// Node.js SEA on Linux reads PT_NOTE segments through dl_iterate_phdr,
 	// searching for a note whose name matches the resource name.
@@ -942,7 +938,7 @@ export class Injection {
 		// a modern-kernel loader that computes AT_PHDR from the PT_LOAD
 		// covering e_phoff (Linux ~5.x+ / the Node>=24 target); a pre-5.x
 		// kernel that instead computes AT_PHDR = load_addr + e_phoff would
-		// derive a wrong value here since the PHT no longer sits at its
+		// derive a wrong value here because the PHT no longer sits at its
 		// original load-relative offset.
 		const finalHeaders = headers.map((header) => {
 			if (header.type !== ELF_PT_PHDR) return header
@@ -1139,7 +1135,7 @@ export class Injection {
 
 		throw new SEAError(
 			'INJECT',
-			'Injected ELF note is not reachable via a mapped PT_LOAD segment at runtime',
+			'Injected ELF note is not reachable through a mapped PT_LOAD segment at runtime',
 			{ executable: this.#options.executable, resource: this.#options.resource },
 		)
 	}
@@ -1379,7 +1375,7 @@ export class Injection {
 			// the source descriptor), the blob (streamed from its own descriptor, padded to `shift`),
 			// then the relocated __LINKEDIT (streamed from the source descriptor). The body
 			// range starts at the NEW command-region end (not the old
-			// sizeofcmds) — the ceiling check above guarantees
+			// sizeofcmds) — the preceding ceiling check verifies that
 			// [headerSize + sizeofcmds, headerSize + newSizeofcmds) lies entirely
 			// in inter-command padding, so discarding those bytes absorbs the
 			// growth and keeps every recorded section/segment offset (computed

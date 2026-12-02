@@ -150,9 +150,9 @@ export class SEA implements SEAInterface {
 		}
 
 		for (const path of this.#options.compression?.paths ?? []) {
-			// A compression path that does not exist yet is skipped by #compress
-			// (existsSync gate below), so validation only enforces containment
-			// for paths that actually exist — keep the two stages in agreement.
+			// A compression path that does not exist yet is skipped during compression
+			// (by the `existsSync` gate in `SEAConstruction.compress`), so validation only
+			// enforces containment for paths that actually exist — keep the two stages in agreement.
 			if (existsSync(resolve(base, path))) {
 				ensureContained(base, path)
 			}

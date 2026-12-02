@@ -112,7 +112,7 @@ export function walkDirectory(directory: string, base?: string): readonly string
 	entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
 
 	for (const entry of entries) {
-		// Symlinks can escape the compression root (point outside `directory`),
+		// Symlinks can resolve outside the compression root (point outside `directory`),
 		// which would make the walk non-deterministic across platforms/filesystems.
 		if (entry.isSymbolicLink()) continue
 		const fullPath = join(directory, entry.name)
@@ -694,7 +694,7 @@ export function formatSize(bytes: number): string {
  * @remarks
  * Rejects an empty key, an absolute path, a key containing a backslash, a
  * Windows drive-relative specifier (for example `'C:foo'`), or any `/`-separated
- * segment equal to `'..'` — all of which could escape the intended asset root.
+ * segment equal to `'..'` — all of which can resolve outside the intended asset root.
  *
  * @param key - Asset key to validate
  * @throws SEAError with code `'ASSET'` when the key is unsafe
@@ -726,7 +726,7 @@ export function ensureSafeKey(key: string): void {
 
 /**
  * Asserts that `path` (resolved against `base`) real-path-resolves to a
- * location inside `base`, defeating a symlink escape.
+ * location inside `base`, blocking a symlink that resolves outside it.
  *
  * @remarks
  * Resolves `path` against `base`, then dereferences both the resolved path
@@ -741,7 +741,7 @@ export function ensureSafeKey(key: string): void {
  * @param base - Absolute path to the containing root
  * @param path - Path to validate, resolved against `base` if relative
  * @returns The real (symlink-resolved) contained path
- * @throws SEAError with code `'ASSET'` when the real path escapes `base`
+ * @throws SEAError with code `'ASSET'` when the real path resolves outside `base`
  * @throws SEAError with code `'ASSET'` when the path cannot be resolved
  *
  * @example
@@ -808,7 +808,7 @@ export function ensureSafeName(name: string): void {
  * Fsyncs a directory to durably persist a prior file rename/create within it.
  *
  * @remarks
- * A `rename`/`create` is only durable once its containing directory entry is
+ * A `rename`/`create` is only durable after its containing directory entry is
  * flushed — fsyncing the file itself is not enough. `path` is the directory
  * to fsync (callers pass `dirname(target)`, not the file itself). On Windows
  * there is no directory file handle to fsync, so this is a no-op there (the
