@@ -71,18 +71,17 @@ The one-shot and fire-and-forget spawns, from `@orkestrel/process/server`.
 
 ### Classes
 
-The classes a factory constructs and the `Supervisor` engine a consumer constructs directly, from
-`@orkestrel/process/server`, and the error type from `@orkestrel/process`. `Supervisor` declares no
-interface, so its readonly data members are named under [Surface notes](#surface-notes) rather than
-in a Surface row.
+The classes a factory constructs and the `Supervisor` and `ProcessExecution` engines a consumer
+constructs directly, from `@orkestrel/process/server`, and the error type from `@orkestrel/process`.
 
-| Name             | Kind  | Signature                                                             | Summary                                                                                                                                          |
-| ---------------- | ----- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `Process`        | class | `new (options: ProcessOptions) => ProcessInterface`                   | Supervises one child, frames its standard output into lines under a bounded backlog, and keeps every observation channel aligned at termination. |
-| `Duplex`         | class | `new (options: DuplexOptions) => DuplexInterface`                     | Supervises one child and publishes its standard output as raw bytes.                                                                             |
-| `Supervisor`     | class | `new (options: ProcessOptions, face: SupervisorFace) => Supervisor`   | Supervises one child process and reports each lifecycle moment to the face composing it.                                                         |
-| `ProcessManager` | class | `new (options?: ProcessManagerOptions) => ProcessManagerInterface`    | Launches supervised children under caller-chosen ids, evicts each one as it settles, and destroys every live child on teardown.                  |
-| `ProcessError`   | class | `new (message: string, options: ProcessErrorOptions) => ProcessError` | Represents a child-process failure with a stable machine-readable category.                                                                      |
+| Name               | Kind  | Signature                                                                              | Summary                                                                                                                                          |
+| ------------------ | ----- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `Process`          | class | `new (options: ProcessOptions) => ProcessInterface`                                    | Supervises one child, frames its standard output into lines under a bounded backlog, and keeps every observation channel aligned at termination. |
+| `Duplex`           | class | `new (options: DuplexOptions) => DuplexInterface`                                      | Supervises one child and publishes its standard output as raw bytes.                                                                             |
+| `Supervisor`       | class | `new (options: ProcessOptions, face: SupervisorFace) => SupervisorInterface`           | Supervises one child process and reports each lifecycle moment to the face composing it.                                                         |
+| `ProcessExecution` | class | `new (command: ProcessCommand, options?: ExecuteOptions) => ProcessExecutionInterface` | Owns the child, capture, cancellation, and terminal state of one buffered execution.                                                             |
+| `ProcessManager`   | class | `new (options?: ProcessManagerOptions) => ProcessManagerInterface`                     | Launches supervised children under caller-chosen ids, evicts each one as it settles, and destroys every live child on teardown.                  |
+| `ProcessError`     | class | `new (message: string, options: ProcessErrorOptions) => ProcessError`                  | Represents a child-process failure with a stable machine-readable category.                                                                      |
 
 ### Guards
 
@@ -253,13 +252,15 @@ Node-only `Supervisor` engine, so the contract sits with the face that construct
 parse. See
 [Vocabulary](#vocabulary) for the `Face` suffix.
 
-| Name                    | Kind      | Signature                                               | Summary                                                                                      |
-| ----------------------- | --------- | ------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `ProcessChildInterface` | interface | `{ pid?, exitCode, signalCode, kill(), once(), off() }` | Represents the child boundary the termination helpers drive.                                 |
-| `SupervisorFace`        | interface | `{ chunk, fault, relieve?, close, terminal, teardown }` | Represents the composing face's callbacks for each lifecycle moment of one supervised child. |
-| `ProcessStat`           | interface | `{ state, group, start }`                               | Represents the fields of one process-table `stat` entry a liveness reading needs.            |
-| `ProcessMember`         | interface | `{ pid, start }`                                        | Represents one process-group member as a group snapshot names it: its id and its start time. |
-| `ProcessTask`           | interface | `{ id, state }`                                         | Represents one thread a process-table reading found: its `<pid>/<tid>` key and its state.    |
+| Name                        | Kind      | Signature                                                                                                        | Summary                                                                                                                                                                                             |
+| --------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ProcessChildInterface`     | interface | `{ pid?, exitCode, signalCode, kill(), once(), off() }`                                                          | Represents the child boundary the termination helpers drive.                                                                                                                                        |
+| `ProcessExecutionInterface` | interface | `{ read() }`                                                                                                     | Represents one buffered command execution — exposes outcome settlement and strict-mode failure delivery through the `read` method.                                                                  |
+| `SupervisorFace`            | interface | `{ chunk, fault, relieve?, close, terminal, teardown }`                                                          | Represents the composing face's callbacks for each lifecycle moment of one supervised child.                                                                                                        |
+| `SupervisorInterface`       | interface | `{ stdout, pid, code, signal, evidence, settled, terminated, ended, exit, deliver(), end(), stop(), destroy() }` | Represents the Node supervision engine composed by the `Process` class and `Duplex` class — exposes the live child stream, exit facts, stderr evidence, and bounded input and termination controls. |
+| `ProcessStat`               | interface | `{ state, group, start }`                                                                                        | Represents the fields of one process-table `stat` entry a liveness reading needs.                                                                                                                   |
+| `ProcessMember`             | interface | `{ pid, start }`                                                                                                 | Represents one process-group member as a group snapshot names it: its id and its start time.                                                                                                        |
+| `ProcessTask`               | interface | `{ id, state }`                                                                                                  | Represents one thread a process-table reading found: its `<pid>/<tid>` key and its state.                                                                                                           |
 
 ### Surface notes
 
@@ -269,21 +270,20 @@ you make. A `SupervisorFace` member is among them too: it holds a function the c
 rather than declaring one the contract implements. The members it names with parentheses are
 documented under [Methods](#methods).
 
-The `Supervisor` class publishes readonly data members of its own: `stdout`, `pid`, `code`, `signal`,
-`evidence`, `settled`, `terminated`, `ended`, and `exit`. It declares no interface, so they are named
-here rather than in a Surface row. `stdout` holds the child's standard-output stream, and it is the
-stream a composing face attaches its own consumer to, because the engine frames no output and owns
-no observation surface. `pid`, `code`, and `signal` read the host child directly and `ended` settles
-with it, while `evidence`, `settled`, and `exit` reach
+`SupervisorInterface` publishes `stdout`, `pid`, `code`, `signal`, `evidence`, `settled`,
+`terminated`, `ended`, and `exit` as readonly data members. `stdout` holds the child's
+standard-output stream, and it is the stream a composing face attaches its own consumer to, because
+the engine frames no output and owns no observation surface. `pid`, `code`, and `signal` read the
+host child directly and `ended` settles with it, while `evidence`, `settled`, and `exit` reach
 [the terminal moment](#the-terminal-moment) after the read channels close or the `drain` window cuts
 them off.
 
 ## Methods
 
-The public methods of each behavioral interface, and of the `Supervisor` class that publishes its
-own. `Process` implements `ProcessInterface` exactly, `Duplex` implements `DuplexInterface`
-exactly, and `ProcessManager` implements `ProcessManagerInterface` exactly, so each table doubles as
-the class's instance-method surface.
+The public methods of each behavioral interface. `Process` implements `ProcessInterface` exactly,
+`Duplex` implements `DuplexInterface` exactly, `ProcessManager` implements `ProcessManagerInterface`
+exactly, `Supervisor` implements `SupervisorInterface` exactly, and `ProcessExecution` implements
+`ProcessExecutionInterface` exactly, so each table doubles as the class's instance-method surface.
 
 #### `ProcessInterface`
 
@@ -320,14 +320,13 @@ distinction the member exists to carry: it closes the input channel and leaves t
 overloaded terminator; `destroy` tears the registry down. `stop` returns a `boolean` when you
 name ids and `void` when you stop every child.
 
-| Method      | Returns                         | Summary                                                                                           |
-| ----------- | ------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `process`   | `ProcessInterface \| undefined` | Returns the live child under `id`, or `undefined` when none is.                                   |
-| `processes` | `readonly ProcessInterface[]`   | Returns a snapshot of every live child.                                                           |
-| `launch`    | `ProcessInterface`              | Spawns and registers one child under `id`.                                                        |
-| `stop`      | `Promise<boolean>`              | Terminates the named children, or every live child when a call names none, and awaits their exit. |
-| `stop`      | `Promise<void>`                 | Terminates the named children, or every live child when a call names none, and awaits their exit. |
-| `destroy`   | `Promise<void>`                 | Stops every child, then destroys the registry emitter last.                                       |
+| Method      | Returns                               | Summary                                                                                           |
+| ----------- | ------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `process`   | `ProcessInterface \| undefined`       | Returns the live child under `id`, or `undefined` when none is.                                   |
+| `processes` | `readonly ProcessInterface[]`         | Returns a snapshot of every live child.                                                           |
+| `launch`    | `ProcessInterface`                    | Spawns and registers one child under `id`.                                                        |
+| `stop`      | `Promise<boolean>` or `Promise<void>` | Terminates the named children, or every live child when a call names none, and awaits their exit. |
+| `destroy`   | `Promise<void>`                       | Stops every child, then destroys the registry emitter last.                                       |
 
 #### `ProcessChildInterface`
 
@@ -341,7 +340,15 @@ drive `stopChild`, `waitForExit`, and `waitForClose` over a child it spawned its
 | `once` | `unknown` | Registers a one-shot listener for the native exit or stream close. |
 | `off`  | `unknown` | Releases one previously registered exit or close listener.         |
 
-#### `Supervisor`
+#### `ProcessExecutionInterface`
+
+`read` awaits the buffered execution outcome and applies strict failure delivery.
+
+| Method | Returns                  | Summary                                                                    |
+| ------ | ------------------------ | -------------------------------------------------------------------------- |
+| `read` | `Promise<ExecuteResult>` | Awaits the buffered execution outcome and applies strict failure delivery. |
+
+#### `SupervisorInterface`
 
 `deliver` writes raw bytes to the open stdin channel and `end` closes that channel; `stop` and
 `destroy` are the lifecycle verbs. None of them rejects. `Process` and `Duplex` each forward their
@@ -1675,6 +1682,10 @@ The pure decision rows do not prove Windows end to end. They prove the decisions
   aborted refuses the run before the spawn, an abort carries the signal's `reason` as the rejection
   `cause`, and a timeout ends a POSIX descendant that holds the pipe after the root exited, settling
   near the timeout.
+- [`tests/src/server/processes/ProcessExecution.test.ts`](../tests/src/server/processes/ProcessExecution.test.ts)
+  — the buffered execution engine: direct construction, strict and non-strict `read()` delivery,
+  pre-aborted signal refusal, `input`-coded failure delivery, absence of a public `settled` member,
+  and throwing option-getter passthrough.
 - [`tests/src/server/parsers.test.ts`](../tests/src/server/parsers.test.ts) — the process-table
   `stat` parser: the state, the group, and the start time read after the last parenthesis of a
   command name that holds spaces and parentheses, and the refusal of text that carries no state, no
