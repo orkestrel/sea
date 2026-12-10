@@ -3,12 +3,13 @@ import { readSync, writeSync } from 'node:fs'
 import {
 	defaultOption,
 	isFiniteNumber,
-	isInteger,
-	optionFaultToError,
 	requiredOption,
 	resolveOptionFields,
 } from '@orkestrel/contract'
+import { SEA_CHUNK_SIZE } from './constants.js'
 import { SEAError } from './errors.js'
+import { buildSEAOptionError } from './helpers.js'
+import { isChunkSize } from './validators.js'
 
 /**
  * Copies a byte range from one open file descriptor to another, streaming in
@@ -50,15 +51,11 @@ export class FileCopier implements FileCopierInterface {
 				target: requiredOption(isFiniteNumber),
 				start: requiredOption(isFiniteNumber),
 				length: requiredOption(isFiniteNumber),
-				chunk: defaultOption(
-					(value): value is number => isInteger(value) && value > 0,
-					4 * 1024 * 1024,
-					{ limit: 'a positive integer' },
-				),
+				chunk: defaultOption(isChunkSize, SEA_CHUNK_SIZE, { limit: 'a positive integer' }),
 			},
 			{
 				door: 'FileCopier',
-				refuse: (fault) => new SEAError('STATE', optionFaultToError(fault, 'FileCopier').message),
+				refuse: (fault) => buildSEAOptionError(fault, 'FileCopier'),
 			},
 		)
 		this.#source = resolved.source

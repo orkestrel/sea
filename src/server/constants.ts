@@ -21,6 +21,13 @@ export const WINDOWS_SUBSYSTEM_GUI = 2
 /** Holds the Windows PE subsystem value for a console application, 3. */
 export const WINDOWS_SUBSYSTEM_CONSOLE = 3
 
+/**
+ * Holds the chunk size in bytes for streamed file reads and writes, 4 MB
+ * (`4 * 1024 * 1024`), the default `chunk` of `FileAppender` and `FileCopier`
+ * and the read size of the PE checksum pass.
+ */
+export const SEA_CHUNK_SIZE = 4 * 1024 * 1024
+
 /** Names the file extension indicating Brotli compression, `.br`. */
 export const BROTLI_EXTENSION = '.br'
 

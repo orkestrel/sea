@@ -42,13 +42,13 @@ import {
 	ELF_PAGE_SIZE,
 	MACHO_MAGIC_64,
 	MACHO_LC_SEGMENT_64,
+	SEA_CHUNK_SIZE,
 } from '../constants.js'
 import {
 	defaultOption,
 	groupOption,
 	isBoolean,
 	isString,
-	optionFaultToError,
 	optionalOption,
 	requiredOption,
 	resolveOptions,
@@ -56,6 +56,7 @@ import {
 import {
 	alignTo,
 	buildELFNoteHeader,
+	buildSEAOptionError,
 	finalizeExecutable,
 	isPowerOfTwo,
 	readExecutableFormat,
@@ -120,10 +121,8 @@ export class Injection implements InjectionInterface {
 	#linkeditIndex = 0
 	#firstSectionOffset = 0
 	#verifyOffset = 0
-	readonly #options: InjectorOptions
+	readonly #options
 	readonly #format: ExecutableFormat
-	readonly #overwrite: boolean
-	readonly #segment: string
 
 	constructor(options: InjectorOptions) {
 		const resolved = resolveOptions(
@@ -138,12 +137,10 @@ export class Injection implements InjectionInterface {
 			},
 			{
 				door: 'Injection',
-				refuse: (fault) => new SEAError('STATE', optionFaultToError(fault, 'Injection').message),
+				refuse: (fault) => buildSEAOptionError(fault, 'Injection'),
 			},
 		)
 		this.#options = resolved
-		this.#overwrite = resolved.overwrite
-		this.#segment = resolved.macho.segment
 		this.#format = readExecutableFormat(resolved.executable)
 	}
 
@@ -311,7 +308,7 @@ export class Injection implements InjectionInterface {
 			}
 
 			// --- Remove old blob entry if overwriting ---
-			const overwrite = this.#overwrite
+			const overwrite = this.#options.overwrite
 			const upperName = this.#options.resource.toUpperCase()
 			const filteredLeaves = existingLeaves.filter((leaf) => {
 				if (!overwrite) return true
@@ -879,13 +876,12 @@ export class Injection implements InjectionInterface {
 		const fd = openSync(this.#options.executable, 'r+')
 		try {
 			const fileSize = statSync(this.#options.executable).size
-			const chunkSize = 4 * 1024 * 1024
-			const chunk = Buffer.alloc(Math.min(chunkSize, fileSize))
+			const chunk = Buffer.alloc(Math.min(SEA_CHUNK_SIZE, fileSize))
 
 			this.#checksumSum = 0
 			this.#checksumOffset = 0
 			while (this.#checksumOffset < fileSize) {
-				const toRead = Math.min(chunkSize, fileSize - this.#checksumOffset)
+				const toRead = Math.min(SEA_CHUNK_SIZE, fileSize - this.#checksumOffset)
 				const bytesRead = readSync(fd, chunk, 0, toRead, this.#checksumOffset)
 				if (bytesRead === 0) break
 
@@ -945,7 +941,7 @@ export class Injection implements InjectionInterface {
 	#injectELF(): void {
 		const exePath = this.#options.executable
 		const resource = this.#options.resource
-		const overwrite = this.#overwrite
+		const overwrite = this.#options.overwrite
 
 		const { phdrEntrySize, headers } = this.#prepareELF(exePath, resource, overwrite)
 
@@ -1249,7 +1245,7 @@ export class Injection implements InjectionInterface {
 			const ncmds = buf.readUInt32LE(16)
 			const sizeofcmds = buf.readUInt32LE(20)
 
-			const segmentName = this.#segment
+			const segmentName = this.#options.macho.segment
 			const resource = this.#options.resource
 			const sectionName = resource.startsWith('__') ? resource : `__${resource}`
 
@@ -1285,7 +1281,7 @@ export class Injection implements InjectionInterface {
 				if (segName === segmentName) existingSegmentIndices.push(i)
 			}
 
-			if (existingSegmentIndices.length > 0 && !this.#overwrite) {
+			if (existingSegmentIndices.length > 0 && !this.#options.overwrite) {
 				throw new SEAError('INJECT', `Segment "${segmentName}" already exists`, {
 					executable: exePath,
 					segmentName,

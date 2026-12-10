@@ -43,6 +43,30 @@ describe('FusePatcher', () => {
 			})
 		})
 
+		it('restarts its search offset when a later execute finds the fuse near the start', () => {
+			return withTestDir({}, (scratch) => {
+				const path = join(scratch.path, 'app.exe')
+				// Place the fuse past the first 64 MB search chunk, so the first execute ends with a nonzero offset.
+				writeFileSync(
+					path,
+					Buffer.concat([
+						Buffer.alloc(64 * 1024 * 1024 + 8),
+						Buffer.from('MY_FUSE', 'utf-8'),
+						Buffer.from(':0', 'utf-8'),
+					]),
+				)
+				const patcher = new FusePatcher({ executable: path, fuse: 'MY_FUSE' })
+				patcher.execute()
+				expect(readFileSync(path).includes('MY_FUSE:1')).toBe(true)
+
+				// A short file whose fuse sits at the start is missed when the spent offset is kept.
+				writeFileSync(path, buildSEAFuseFixture('MY_FUSE', ':0'))
+				patcher.execute()
+
+				expect(scratch.read('app.exe')?.includes('MY_FUSE:1')).toBe(true)
+			})
+		})
+
 		it('throws SEAError code FUSE for an unexpected sentinel value', () => {
 			return withTestDir({}, (scratch) => {
 				const path = join(scratch.path, 'app.exe')

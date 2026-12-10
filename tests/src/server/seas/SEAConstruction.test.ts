@@ -37,7 +37,7 @@ describe('SEAConstruction', () => {
 			})
 		})
 
-		it('reports the same totals and progress tallies when called twice', async () => {
+		it('reports the same totals when called twice', async () => {
 			await withTestDir(
 				{ 'assets/a.html': '<p>aaaa</p>'.repeat(20), 'assets/b.html': '<p>bbbb</p>'.repeat(30) },
 				(scratch) => {
@@ -65,6 +65,64 @@ describe('SEAConstruction', () => {
 						[1, 2],
 						[2, 2],
 					])
+				},
+			)
+		})
+
+		it('reports continuous progress across multiple directories', async () => {
+			await withTestDir(
+				{
+					'a/one.html': '<p>aaaa</p>'.repeat(20),
+					'a/two.html': '<p>bbbb</p>'.repeat(20),
+					'b/three.html': '<p>cccc</p>'.repeat(20),
+				},
+				(scratch) => {
+					const emitter = createEmitter<SEAEventMap>()
+					const progress: SEAProgress[] = []
+					emitter.on('progress', (event) => {
+						progress.push(event)
+					})
+					const construction = new SEAConstruction(
+						createSEAOptions({ compression: { paths: ['a', 'b'] } }),
+						{ emitter },
+					)
+
+					construction.compress(scratch.path)
+
+					expect(progress.map((event) => [event.current, event.total])).toEqual([
+						[1, 3],
+						[2, 3],
+						[3, 3],
+					])
+				},
+			)
+		})
+
+		it('throws SEAError code ABORT between directories without emitting compress', async () => {
+			await withTestDir(
+				{
+					'a/one.html': '<p>aaaa</p>'.repeat(20),
+					'b/two.html': '<p>bbbb</p>'.repeat(20),
+				},
+				(scratch) => {
+					const controller = new AbortController()
+					const emitter = createEmitter<SEAEventMap>()
+					const compressed: Array<SEACompressionManifest | undefined> = []
+					emitter.on('progress', () => {
+						controller.abort()
+					})
+					emitter.on('compress', (manifest) => {
+						compressed.push(manifest)
+					})
+					const construction = new SEAConstruction(
+						createSEAOptions({ compression: { paths: ['a', 'b'] }, signal: controller.signal }),
+						{ emitter },
+					)
+
+					const error = captureError(() => construction.compress(scratch.path))
+
+					expect(isSEAError(error) && error.code === 'ABORT').toBe(true)
+					expect(compressed).toEqual([])
 				},
 			)
 		})

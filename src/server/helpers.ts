@@ -13,6 +13,7 @@ import type {
 	SEAShellOptions,
 	SEAWindowsSignOptions,
 } from './types.js'
+import type { OptionFault } from '@orkestrel/contract'
 import {
 	existsSync,
 	openSync,
@@ -32,7 +33,7 @@ import {
 import { brotliCompressSync, constants as zlibConstants } from 'node:zlib'
 import { resolve, relative, join, extname, isAbsolute, sep, dirname } from 'node:path'
 import { detach, executeSync } from '@orkestrel/process/server'
-import { attempt, isError, isString } from '@orkestrel/contract'
+import { attempt, isError, isString, optionFaultToError } from '@orkestrel/contract'
 import {
 	BROTLI_EXTENSION,
 	DEFAULT_ENTRY_FORMAT,
@@ -150,6 +151,32 @@ export function walkDirectory(directory: string, base?: string): readonly string
 	}
 
 	return result
+}
+
+// === Error Helpers
+
+/**
+ * Builds the {@link SEAError} with code `'STATE'` that refuses a faulty constructor option.
+ *
+ * @remarks
+ * Maps an option fault, the structured failure `resolveOptionFields` and `resolveOptions`
+ * report, to the coded domain error a constructor throws, keeping the contract's
+ * diagnostic message and naming the entry point that refused the option.
+ *
+ * @param fault - The option fault to refuse
+ * @param door - The class name the message names as the entry point
+ * @returns The `SEAError` with code `'STATE'`, ready to throw
+ *
+ * @example
+ * ```ts
+ * resolveOptionFields(options, fields, {
+ *     door: 'FileAppender',
+ *     refuse: (fault) => buildSEAOptionError(fault, 'FileAppender'),
+ * })
+ * ```
+ */
+export function buildSEAOptionError(fault: OptionFault, door: string): SEAError {
+	return new SEAError('STATE', optionFaultToError(fault, door).message)
 }
 
 // === Shell Helpers
@@ -295,21 +322,19 @@ export function compressDirectory(
 	options?: SEABrotliOptions,
 	progress?: SEACompressionHandler,
 ): SEACompressionManifest {
-	const files = walkDirectory(directory)
-	const results: SEACompressionResult[] = []
-	const totals = files.reduce(
-		(total, relativePath) => {
-			const fullPath = resolve(directory, relativePath)
-			if (!isCompressible(fullPath)) return total
-
-			const outputPath = fullPath + BROTLI_EXTENSION
-			const result = compressFile(fullPath, outputPath, options)
-			results.push(result)
-			const original = total.original + result.size.original
-			const compressed = total.compressed + result.size.compressed
-			progress?.(result)
-			return { original, compressed }
-		},
+	const compressible = walkDirectory(directory)
+		.map((relativePath) => resolve(directory, relativePath))
+		.filter(isCompressible)
+	const results = compressible.map((fullPath, index) => {
+		const result = compressFile(fullPath, fullPath + BROTLI_EXTENSION, options)
+		progress?.(result, index)
+		return result
+	})
+	const totals = results.reduce(
+		(total, result) => ({
+			original: total.original + result.size.original,
+			compressed: total.compressed + result.size.compressed,
+		}),
 		{ original: 0, compressed: 0 },
 	)
 

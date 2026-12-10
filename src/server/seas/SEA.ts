@@ -134,21 +134,19 @@ export class SEA implements SEAInterface {
 
 	// Validates every asset key/path and compression path before any work runs.
 	#validate(root: string): void {
-		const base = resolve(root)
-
 		ensureSafeName(this.#options.name)
 
 		for (const [key, path] of Object.entries(this.#options.assets ?? {})) {
 			ensureSafeKey(key)
-			ensureContained(base, path)
+			ensureContained(root, path)
 		}
 
 		for (const path of this.#options.compression?.paths ?? []) {
 			// A compression path that does not exist yet is skipped during compression
 			// (by the `existsSync` gate in `SEAConstruction.compress`), so validation only
 			// enforces containment for paths that actually exist — keep the two stages in agreement.
-			if (existsSync(resolve(base, path))) {
-				ensureContained(base, path)
+			if (existsSync(resolve(root, path))) {
+				ensureContained(root, path)
 			}
 		}
 
@@ -160,7 +158,7 @@ export class SEA implements SEAInterface {
 			buildSignCommand(sign, 'placeholder')
 
 			if (sign.file !== undefined) {
-				ensureExists(resolve(base, sign.file), 'Certificate file not found', 'SIGN')
+				ensureExists(resolve(root, sign.file), 'Certificate file not found', 'SIGN')
 			}
 		}
 	}

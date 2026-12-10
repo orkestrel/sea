@@ -89,6 +89,29 @@ describe('FileCopier', () => {
 			})
 		})
 
+		it('restarts its cursor and remaining count on each execute', async () => {
+			await withTestDir({}, (scratch) => {
+				const sourcePath = join(scratch.path, 'source.bin')
+				const targetPath = join(scratch.path, 'target.bin')
+				writeFileSync(sourcePath, Buffer.from('0123456789abcdefghij', 'utf-8'))
+				writeFileSync(targetPath, Buffer.alloc(0))
+
+				const source = openSync(sourcePath, 'r')
+				const target = openSync(targetPath, 'w')
+				try {
+					const copier = new FileCopier({ source, target, start: 5, length: 6, chunk: 4 })
+					copier.execute()
+					copier.execute()
+				} finally {
+					closeSync(source)
+					closeSync(target)
+				}
+
+				// A second run that kept the spent cursor would copy nothing and leave `56789a` once.
+				expect(scratch.read('target.bin')).toBe('56789a56789a')
+			})
+		})
+
 		it('throws SEAError code OUTPUT when the source ends before length bytes are copied', async () => {
 			await withTestDir({}, (scratch) => {
 				const sourcePath = join(scratch.path, 'source.bin')

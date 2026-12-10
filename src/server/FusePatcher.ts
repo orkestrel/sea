@@ -1,12 +1,8 @@
 import type { FusePatcherInterface, FusePatcherOptions } from './types.js'
 import { openSync, readSync, writeSync, closeSync } from 'node:fs'
-import {
-	isString,
-	optionFaultToError,
-	requiredOption,
-	resolveOptionFields,
-} from '@orkestrel/contract'
+import { isString, requiredOption, resolveOptionFields } from '@orkestrel/contract'
 import { SEAError } from './errors.js'
+import { buildSEAOptionError } from './helpers.js'
 
 /**
  * Patches the sentinel fuse in an executable from `:0` to `:1`.
@@ -44,7 +40,7 @@ export class FusePatcher implements FusePatcherInterface {
 			},
 			{
 				door: 'FusePatcher',
-				refuse: (fault) => new SEAError('STATE', optionFaultToError(fault, 'FusePatcher').message),
+				refuse: (fault) => buildSEAOptionError(fault, 'FusePatcher'),
 			},
 		)
 		this.#executable = resolved.executable

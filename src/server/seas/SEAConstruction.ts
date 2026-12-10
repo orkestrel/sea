@@ -10,14 +10,7 @@ import type {
 import { chmodSync, copyFileSync, existsSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import {
-	isError,
-	isFunction,
-	isObject,
-	optionFaultToError,
-	requiredOption,
-	resolveOptions,
-} from '@orkestrel/contract'
+import { isError, isFunction, isObject, requiredOption, resolveOptions } from '@orkestrel/contract'
 import {
 	SEA_BLOB_RESOURCE,
 	SEA_SENTINEL_FUSE,
@@ -25,6 +18,7 @@ import {
 	WINDOWS_SUBSYSTEM_GUI,
 } from '../constants.js'
 import {
+	buildSEAOptionError,
 	buildSignCommand,
 	compressDirectory,
 	computeCompressionSize,
@@ -69,8 +63,6 @@ import { Injector } from '../injectors/Injector.js'
 export class SEAConstruction implements SEAConstructionInterface {
 	readonly #options: SEAOptions
 	readonly #emitter: EmitterInterface<SEAEventMap>
-	#total = 0
-	#current = 0
 	#signed = false
 	#stripped = false
 	#terminal: boolean | undefined
@@ -86,8 +78,7 @@ export class SEAConstruction implements SEAConstructionInterface {
 			},
 			{
 				door: 'SEAConstruction',
-				refuse: (fault) =>
-					new SEAError('STATE', optionFaultToError(fault, 'SEAConstruction').message),
+				refuse: (fault) => buildSEAOptionError(fault, 'SEAConstruction'),
 			},
 		)
 		this.#options = options
@@ -101,33 +92,27 @@ export class SEAConstruction implements SEAConstructionInterface {
 			return undefined
 		}
 
-		this.#total = 0
-		this.#current = 0
-
-		const directories: string[] = []
-		for (const path of compression.paths) {
-			const candidate = resolve(root, path)
-			if (!existsSync(candidate)) continue
+		const directories = compression.paths
+			.filter((path) => existsSync(resolve(root, path)))
+			.map((path) => {
+				ensureNotAborted(this.#options.signal)
+				return ensureContained(root, path)
+			})
+		const counts = directories.map(
+			(directory) => walkDirectory(directory).filter(isCompressible).length,
+		)
+		const total = counts.reduce((sum, count) => sum + count, 0)
+		const assets = directories.flatMap((directory, dirIndex) => {
 			ensureNotAborted(this.#options.signal)
-			const directory = ensureContained(root, path)
-			directories.push(directory)
-			this.#total += walkDirectory(directory).filter(isCompressible).length
-		}
-
-		const assets: Array<SEACompressionManifest['assets'][number]> = []
-
-		for (const directory of directories) {
-			ensureNotAborted(this.#options.signal)
-			const manifest = compressDirectory(directory, compression, (result) => {
-				this.#current += 1
+			const offset = counts.slice(0, dirIndex).reduce((sum, count) => sum + count, 0)
+			return compressDirectory(directory, compression, (result, fileIndex) => {
 				this.#emitter.emit('progress', {
 					path: result.input,
-					current: this.#current,
-					total: this.#total,
+					current: offset + fileIndex + 1,
+					total,
 				})
-			})
-			assets.push(...manifest.assets)
-		}
+			}).assets
+		})
 
 		const manifest: SEACompressionManifest = {
 			assets,

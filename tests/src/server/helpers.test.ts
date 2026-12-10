@@ -1,3 +1,4 @@
+import type { OptionFault } from '@orkestrel/contract'
 import { closeSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -5,6 +6,7 @@ import {
 	alignELFNoteSize,
 	alignTo,
 	buildELFNoteHeader,
+	buildSEAOptionError,
 	compressDirectory,
 	compressFile,
 	computeCompressionSize,
@@ -41,8 +43,28 @@ import {
 } from '@src/server'
 import { buildPeFixture, withTestDir } from '../../setupServer.js'
 import { captureError } from '@orkestrel/test'
+import { optionFaultToError } from '@orkestrel/contract'
 
 describe('helpers', () => {
+	describe('buildSEAOptionError', () => {
+		it('maps an option fault to a STATE SEAError carrying the contract message and the door', () => {
+			const fault: OptionFault = { reason: 'missing', path: ['target'], key: 'target' }
+
+			const error = buildSEAOptionError(fault, 'FileAppender')
+
+			expect(isSEAError(error) && error.code === 'STATE').toBe(true)
+			expect(error.message).toBe(optionFaultToError(fault, 'FileAppender').message)
+			expect(error.message).toContain('FileAppender')
+		})
+
+		it('names the door that refused the option', () => {
+			const fault: OptionFault = { reason: 'invalid', path: ['chunk'], key: 'chunk', received: 0 }
+
+			expect(buildSEAOptionError(fault, 'FileCopier').message).toContain('FileCopier')
+			expect(buildSEAOptionError(fault, 'FusePatcher').message).toContain('FusePatcher')
+		})
+	})
+
 	describe('isPlatformSupported', () => {
 		it('agrees with resolvePlatform on every platform identifier', () => {
 			for (const platform of ['win32', 'darwin', 'linux', 'aix', '']) {
@@ -363,6 +385,30 @@ describe('helpers', () => {
 
 					expect(results).toHaveLength(2)
 					expect(manifest.assets).toHaveLength(2)
+				},
+			)
+		})
+
+		it('passes sequential zero-based indexes to the progress callback', async () => {
+			await withTestDir(
+				{
+					'root/a.html': '<p>a</p>',
+					'root/b.html': '<p>b</p>',
+					'root/c.png': 'not-really-a-png',
+					'root/d.css': 'body { color: red; }',
+				},
+				(scratch) => {
+					const indexes: number[] = []
+					const manifest = compressDirectory(
+						join(scratch.path, 'root'),
+						undefined,
+						(_result, index) => {
+							indexes.push(index)
+						},
+					)
+
+					expect(indexes).toEqual([0, 1, 2])
+					expect(manifest.assets).toHaveLength(3)
 				},
 			)
 		})

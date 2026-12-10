@@ -1,14 +1,9 @@
 import type { FileAppenderInterface, FileAppenderOptions } from './types.js'
 import { appendFileSync, openSync, readSync, statSync, closeSync } from 'node:fs'
-import {
-	defaultOption,
-	isInteger,
-	isString,
-	optionFaultToError,
-	requiredOption,
-	resolveOptionFields,
-} from '@orkestrel/contract'
-import { SEAError } from './errors.js'
+import { defaultOption, isString, requiredOption, resolveOptionFields } from '@orkestrel/contract'
+import { SEA_CHUNK_SIZE } from './constants.js'
+import { buildSEAOptionError } from './helpers.js'
+import { isChunkSize } from './validators.js'
 
 /**
  * Appends a source file onto a target file, streaming in fixed-size chunks.
@@ -44,15 +39,11 @@ export class FileAppender implements FileAppenderInterface {
 			{
 				target: requiredOption(isString),
 				source: requiredOption(isString),
-				chunk: defaultOption(
-					(value): value is number => isInteger(value) && value > 0,
-					4 * 1024 * 1024,
-					{ limit: 'a positive integer' },
-				),
+				chunk: defaultOption(isChunkSize, SEA_CHUNK_SIZE, { limit: 'a positive integer' }),
 			},
 			{
 				door: 'FileAppender',
-				refuse: (fault) => new SEAError('STATE', optionFaultToError(fault, 'FileAppender').message),
+				refuse: (fault) => buildSEAOptionError(fault, 'FileAppender'),
 			},
 		)
 		this.#target = resolved.target

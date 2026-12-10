@@ -62,8 +62,11 @@ export interface SEAProgress {
 
 /**
  * Describes the callback `compressDirectory` invokes after each file it compresses.
+ *
+ * @param result - Compression result of the compressed file.
+ * @param index - Zero-based index among the files compressed so far.
  */
-export type SEACompressionHandler = (result: SEACompressionResult) => void
+export type SEACompressionHandler = (result: SEACompressionResult, index: number) => void
 
 /**
  * Controls how Brotli encodes one file.
@@ -786,13 +789,13 @@ export interface SEAConstructionOptions {
 }
 
 /**
- * Represents the owner of the progress and assembly state of one SEA build.
+ * Represents the owner of the assembly state of one SEA build.
  *
  * @remarks
  * Compresses the configured directories, then assembles the executable through
  * copy, strip, inject, sign, and verify in a sibling temporary file. One
- * instance serves one build: its progress tallies and its signed, stripped, and
- * terminal facts are instance state.
+ * instance serves one build: its signed, stripped, and terminal facts are
+ * instance state.
  */
 export interface SEAConstructionInterface {
 	/**
