@@ -1,19 +1,17 @@
 import { closeSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { buildSEAFuseFixture } from '../../setupServer.js'
 import {
 	alignELFNoteSize,
 	alignTo,
-	appendFile,
 	buildELFNoteHeader,
 	compressDirectory,
 	compressFile,
 	computeCompressionSize,
-	copyRange,
 	buildBlobConfig,
 	buildSignCommand,
 	ensureContained,
+	ensureNotAborted,
 	ensureSafeKey,
 	ensureSafeName,
 	executeShell,
@@ -27,7 +25,7 @@ import {
 	openBrowser,
 	resolvePlatform,
 	patchPESubsystem,
-	patchSentinelFuse,
+	readExecutableFormat,
 	readPEOffset,
 	readU16,
 	readU32,
@@ -255,92 +253,6 @@ describe('helpers', () => {
 					expect(scratch.has('app.tmp')).toBe(false)
 				},
 			)
-		})
-	})
-
-	describe('copyRange', () => {
-		it('copies a range from a nonzero start', async () => {
-			await withTestDir({}, (scratch) => {
-				const sourcePath = join(scratch.path, 'source.bin')
-				const targetPath = join(scratch.path, 'target.bin')
-				const source = Buffer.from('0123456789abcdefghij', 'utf-8')
-				writeFileSync(sourcePath, source)
-				writeFileSync(targetPath, Buffer.alloc(0))
-
-				const srcFd = openSync(sourcePath, 'r')
-				const dstFd = openSync(targetPath, 'w')
-				try {
-					copyRange(srcFd, dstFd, 5, 6)
-				} finally {
-					closeSync(srcFd)
-					closeSync(dstFd)
-				}
-
-				expect(scratch.read('target.bin')).toBe('56789a')
-			})
-		})
-
-		it('copies a partial length shorter than the source', async () => {
-			await withTestDir({}, (scratch) => {
-				const sourcePath = join(scratch.path, 'source.bin')
-				const targetPath = join(scratch.path, 'target.bin')
-				writeFileSync(sourcePath, Buffer.from('the quick brown fox', 'utf-8'))
-				writeFileSync(targetPath, Buffer.alloc(0))
-
-				const srcFd = openSync(sourcePath, 'r')
-				const dstFd = openSync(targetPath, 'w')
-				try {
-					copyRange(srcFd, dstFd, 0, 3)
-				} finally {
-					closeSync(srcFd)
-					closeSync(dstFd)
-				}
-
-				expect(scratch.read('target.bin')).toBe('the')
-			})
-		})
-
-		it('is a no-op when length is 0', async () => {
-			await withTestDir({}, (scratch) => {
-				const sourcePath = join(scratch.path, 'source.bin')
-				const targetPath = join(scratch.path, 'target.bin')
-				writeFileSync(sourcePath, Buffer.from('anything', 'utf-8'))
-				writeFileSync(targetPath, Buffer.alloc(0))
-
-				const srcFd = openSync(sourcePath, 'r')
-				const dstFd = openSync(targetPath, 'w')
-				try {
-					copyRange(srcFd, dstFd, 2, 0)
-				} finally {
-					closeSync(srcFd)
-					closeSync(dstFd)
-				}
-
-				expect(readFileSync(targetPath).length).toBe(0)
-			})
-		})
-
-		it('spans multiple chunks when the range exceeds chunk size', async () => {
-			await withTestDir({}, (scratch) => {
-				const sourcePath = join(scratch.path, 'source.bin')
-				const targetPath = join(scratch.path, 'target.bin')
-				const source = Buffer.from('abcdefghijklmnopqrstuvwxyz', 'utf-8')
-				writeFileSync(sourcePath, source)
-				writeFileSync(targetPath, Buffer.alloc(0))
-
-				const srcFd = openSync(sourcePath, 'r')
-				const dstFd = openSync(targetPath, 'w')
-				try {
-					// chunk=4 forces the read/write loop to iterate multiple times
-					// over the 13-byte range starting at offset 3.
-					copyRange(srcFd, dstFd, 3, 13, 4)
-				} finally {
-					closeSync(srcFd)
-					closeSync(dstFd)
-				}
-
-				expect(scratch.read('target.bin')).toBe(source.subarray(3, 16).toString('utf-8'))
-			})
 		})
 	})
 
@@ -912,59 +824,6 @@ describe('helpers', () => {
 		})
 	})
 
-	describe('patchSentinelFuse', () => {
-		it('flips an unset fuse from :0 to :1', () => {
-			return withTestDir({}, (scratch) => {
-				const path = join(scratch.path, 'app.exe')
-				writeFileSync(path, buildSEAFuseFixture('MY_FUSE', ':0'))
-
-				patchSentinelFuse(path, 'MY_FUSE')
-
-				const after = scratch.read('app.exe')
-				expect(after?.includes('MY_FUSE:1')).toBe(true)
-			})
-		})
-
-		it('is a no-op when the fuse is already flipped to :1', () => {
-			return withTestDir({}, (scratch) => {
-				const path = join(scratch.path, 'app.exe')
-				const buf = buildSEAFuseFixture('MY_FUSE', ':1')
-				writeFileSync(path, buf)
-
-				patchSentinelFuse(path, 'MY_FUSE')
-
-				const after = readFileSync(path)
-				expect(Buffer.compare(after, buf)).toBe(0)
-			})
-		})
-
-		it('throws SEAError code FUSE for an unexpected sentinel value', () => {
-			return withTestDir({}, (scratch) => {
-				const path = join(scratch.path, 'app.exe')
-				writeFileSync(path, buildSEAFuseFixture('MY_FUSE', ':X'))
-
-				const error = captureError(() => {
-					patchSentinelFuse(path, 'MY_FUSE')
-				})
-
-				expect(isSEAError(error) && error.code === 'FUSE').toBe(true)
-			})
-		})
-
-		it('throws SEAError code FUSE when the sentinel is not found', () => {
-			return withTestDir({}, (scratch) => {
-				const path = join(scratch.path, 'app.exe')
-				writeFileSync(path, Buffer.from('no fuse token here at all'))
-
-				const error = captureError(() => {
-					patchSentinelFuse(path, 'MY_FUSE')
-				})
-
-				expect(isSEAError(error) && error.code === 'FUSE').toBe(true)
-			})
-		})
-	})
-
 	describe('computeCompressionSize', () => {
 		it('returns ratio 0 when original is 0', () => {
 			expect(computeCompressionSize(0, 0)).toEqual({ original: 0, compressed: 0, ratio: 0 })
@@ -1180,28 +1039,77 @@ describe('helpers', () => {
 		})
 	})
 
-	describe('appendFile', () => {
-		it('appends the whole source to the target', async () => {
-			await withTestDir({ 'target.bin': 'head-', 'source.bin': 'tail' }, (scratch) => {
-				appendFile(join(scratch.path, 'target.bin'), join(scratch.path, 'source.bin'))
+	describe('ensureNotAborted', () => {
+		it('returns for an omitted signal', () => {
+			expect(ensureNotAborted()).toBeUndefined()
+		})
 
-				expect(scratch.read('target.bin')).toBe('head-tail')
+		it('returns for a signal that has not fired', () => {
+			const controller = new AbortController()
+
+			expect(ensureNotAborted(controller.signal)).toBeUndefined()
+		})
+
+		it('throws SEAError code ABORT, not the signal reason, once the signal fires', () => {
+			const controller = new AbortController()
+			controller.abort(new Error('custom reason'))
+
+			const error = captureError(() => {
+				ensureNotAborted(controller.signal)
+			})
+
+			expect(isSEAError(error) && error.code === 'ABORT').toBe(true)
+		})
+	})
+
+	describe('readExecutableFormat', () => {
+		it.each([
+			['pe', Buffer.from([0x4d, 0x5a, 0x00, 0x00])],
+			['elf', Buffer.from([0x7f, 0x45, 0x4c, 0x46])],
+			['macho', Buffer.from([0xcf, 0xfa, 0xed, 0xfe])],
+		])('reads the %s format from its magic bytes', (format, header) => {
+			return withTestDir({}, (scratch) => {
+				const path = join(scratch.path, 'binary.bin')
+				writeFileSync(path, header)
+
+				expect(readExecutableFormat(path)).toBe(format)
 			})
 		})
 
-		it('appends every chunk when the source is larger than one chunk', async () => {
-			await withTestDir({ 'target.bin': '', 'source.bin': 'abcdefghij' }, (scratch) => {
-				appendFile(join(scratch.path, 'target.bin'), join(scratch.path, 'source.bin'), 3)
+		it('refuses a two-byte MZ file with code FORMAT instead of reading it as PE', () => {
+			return withTestDir({}, (scratch) => {
+				const path = join(scratch.path, 'short.bin')
+				writeFileSync(path, Buffer.from('MZ', 'utf-8'))
 
-				expect(scratch.read('target.bin')).toBe('abcdefghij')
+				const error = captureError(() => readExecutableFormat(path))
+
+				expect(isSEAError(error) && error.code === 'FORMAT').toBe(true)
 			})
 		})
 
-		it('appends nothing for an empty source', async () => {
-			await withTestDir({ 'target.bin': 'kept', 'source.bin': '' }, (scratch) => {
-				appendFile(join(scratch.path, 'target.bin'), join(scratch.path, 'source.bin'))
+		it('refuses an empty file with code FORMAT', () => {
+			return withTestDir({}, (scratch) => {
+				const path = join(scratch.path, 'empty.bin')
+				writeFileSync(path, Buffer.alloc(0))
 
-				expect(scratch.read('target.bin')).toBe('kept')
+				const error = captureError(() => readExecutableFormat(path))
+
+				expect(isSEAError(error) && error.code === 'FORMAT').toBe(true)
+			})
+		})
+
+		it.each([
+			['a fat Mach-O', Buffer.from([0xca, 0xfe, 0xba, 0xbe])],
+			['a 32-bit Mach-O', Buffer.from([0xce, 0xfa, 0xed, 0xfe])],
+			['unknown magic bytes', Buffer.from([0x01, 0x02, 0x03, 0x04])],
+		])('refuses %s with code FORMAT', (_label, header) => {
+			return withTestDir({}, (scratch) => {
+				const path = join(scratch.path, 'binary.bin')
+				writeFileSync(path, header)
+
+				const error = captureError(() => readExecutableFormat(path))
+
+				expect(isSEAError(error) && error.code === 'FORMAT').toBe(true)
 			})
 		})
 	})

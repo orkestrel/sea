@@ -1,6 +1,7 @@
 import type {
 	ELFProgramHeader,
 	ExecutableFormat,
+	InjectionInterface,
 	InjectorOptions,
 	PEResourceEntry,
 	PEResourceLeaf,
@@ -43,13 +44,21 @@ import {
 	MACHO_LC_SEGMENT_64,
 } from '../constants.js'
 import {
+	defaultOption,
+	groupOption,
+	isBoolean,
+	isString,
+	optionFaultToError,
+	optionalOption,
+	requiredOption,
+	resolveOptions,
+} from '@orkestrel/contract'
+import {
 	alignTo,
-	appendFile,
 	buildELFNoteHeader,
-	copyRange,
 	finalizeExecutable,
 	isPowerOfTwo,
-	patchSentinelFuse,
+	readExecutableFormat,
 	readU16,
 	readU32,
 	readU64,
@@ -59,9 +68,39 @@ import {
 	writeU64,
 } from '../helpers.js'
 import { SEAError } from '../errors.js'
+import { FileAppender } from '../FileAppender.js'
+import { FileCopier } from '../FileCopier.js'
+import { FusePatcher } from '../FusePatcher.js'
 
-/** Owns the resources and layout cursors of one executable injection. */
-export class Injection {
+/**
+ * Injects a named resource into a PE, ELF, or Mach-O executable in place.
+ *
+ * @remarks
+ * Reads the executable format from the file's magic bytes at construction. PE
+ * rebuilds the resource directory with an added `RT_RCDATA` entry, ELF appends a
+ * `PT_NOTE` segment carrying the blob as note data, and Mach-O appends an
+ * `LC_SEGMENT_64` load command with one section. The blob is streamed from disk in
+ * every case, the sentinel fuse is patched when `fuse` is set, and the PE checksum
+ * is recomputed last so it covers the fuse mutation. One instance serves one
+ * injection: its cursors are instance state.
+ *
+ * @param options - Injector options: the target executable, the resource name, the
+ * blob path, and the optional sentinel fuse, Mach-O segment, and overwrite flag
+ * @throws SEAError with code `'STATE'` when a required option is missing or an option has the wrong type
+ * @throws SEAError with code `'FORMAT'` when the executable is of an unknown or unsupported format
+ *
+ * @example
+ * ```ts
+ * const injection = new Injection({
+ *     executable: 'dist/sea/myapp.exe',
+ *     resource: 'NODE_SEA_BLOB',
+ *     blob: 'dist/sea/sea-prep.blob',
+ *     fuse: 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2',
+ * })
+ * injection.execute()
+ * ```
+ */
+export class Injection implements InjectionInterface {
 	#rsrcSectionIndex = 0
 	#dirTableSize = 0
 	#stringPoolSize = 0
@@ -83,17 +122,39 @@ export class Injection {
 	#verifyOffset = 0
 	readonly #options: InjectorOptions
 	readonly #format: ExecutableFormat
+	readonly #overwrite: boolean
+	readonly #segment: string
 
-	constructor(options: InjectorOptions, format: ExecutableFormat) {
-		this.#options = options
-		this.#format = format
+	constructor(options: InjectorOptions) {
+		const resolved = resolveOptions(
+			options,
+			{
+				executable: requiredOption(isString),
+				resource: requiredOption(isString),
+				blob: requiredOption(isString),
+				fuse: optionalOption(isString),
+				macho: groupOption({ segment: defaultOption(isString, 'NODE_SEA') }),
+				overwrite: defaultOption(isBoolean, true),
+			},
+			{
+				door: 'Injection',
+				refuse: (fault) => new SEAError('STATE', optionFaultToError(fault, 'Injection').message),
+			},
+		)
+		this.#options = resolved
+		this.#overwrite = resolved.overwrite
+		this.#segment = resolved.macho.segment
+		this.#format = readExecutableFormat(resolved.executable)
 	}
 
 	execute(): void {
 		const peOptionalOffset = this.#writeFormat()
 
 		if (this.#options.fuse !== undefined) {
-			patchSentinelFuse(this.#options.executable, this.#options.fuse)
+			new FusePatcher({
+				executable: this.#options.executable,
+				fuse: this.#options.fuse,
+			}).execute()
 		}
 
 		// The checksum must be the TRUE last PE write — computed after the
@@ -250,7 +311,7 @@ export class Injection {
 			}
 
 			// --- Remove old blob entry if overwriting ---
-			const overwrite = this.#options.overwrite !== false
+			const overwrite = this.#overwrite
 			const upperName = this.#options.resource.toUpperCase()
 			const filteredLeaves = existingLeaves.filter((leaf) => {
 				if (!overwrite) return true
@@ -366,7 +427,7 @@ export class Injection {
 			}
 
 			// Stream the blob from disk
-			appendFile(this.#options.executable, this.#options.blob)
+			new FileAppender({ target: this.#options.executable, source: this.#options.blob }).execute()
 
 			// Pad the section to aligned raw size
 			const writtenSize = statSync(this.#options.executable).size - newRawOffset
@@ -811,7 +872,7 @@ export class Injection {
 	// The classic Windows IMAGE checksum: sum the whole file as little-endian
 	// 16-bit words (the existing checksum's 4 bytes treated as zero), fold
 	// carries into a 16-bit accumulator, then add the file length. Streamed in
-	// chunks (like `appendFile`) so a large SEA binary is never fully buffered.
+	// chunks (like `FileAppender`) so a large SEA binary is never fully buffered.
 
 	#patchChecksum(optionalOffset: number): void {
 		const checksumOffset = optionalOffset + 64
@@ -884,7 +945,7 @@ export class Injection {
 	#injectELF(): void {
 		const exePath = this.#options.executable
 		const resource = this.#options.resource
-		const overwrite = this.#options.overwrite !== false
+		const overwrite = this.#overwrite
 
 		const { phdrEntrySize, headers } = this.#prepareELF(exePath, resource, overwrite)
 
@@ -966,7 +1027,7 @@ export class Injection {
 			appendFileSync(exePath, Buffer.alloc(regionStart - fileSize))
 		}
 		appendFileSync(exePath, noteHeader)
-		appendFile(exePath, this.#options.blob)
+		new FileAppender({ target: exePath, source: this.#options.blob }).execute()
 
 		const alignedDescSize = alignTo(blobSize, 4)
 		const descPadding = alignedDescSize - blobSize
@@ -1188,7 +1249,7 @@ export class Injection {
 			const ncmds = buf.readUInt32LE(16)
 			const sizeofcmds = buf.readUInt32LE(20)
 
-			const segmentName = this.#options.macho?.segment ?? 'NODE_SEA'
+			const segmentName = this.#segment
 			const resource = this.#options.resource
 			const sectionName = resource.startsWith('__') ? resource : `__${resource}`
 
@@ -1224,7 +1285,7 @@ export class Injection {
 				if (segName === segmentName) existingSegmentIndices.push(i)
 			}
 
-			if (existingSegmentIndices.length > 0 && this.#options.overwrite === false) {
+			if (existingSegmentIndices.length > 0 && !this.#overwrite) {
 				throw new SEAError('INJECT', `Segment "${segmentName}" already exists`, {
 					executable: exePath,
 					segmentName,
@@ -1389,15 +1450,20 @@ export class Injection {
 
 			writeSync(this.#destFd, buf.subarray(0, headerSize))
 			writeSync(this.#destFd, newLoadCmdsBuf)
-			copyRange(
-				this.#srcFd,
-				this.#destFd,
-				headerSize + newSizeofcmds,
-				linkeditOffset - (headerSize + newSizeofcmds),
-			)
+			new FileCopier({
+				source: this.#srcFd,
+				target: this.#destFd,
+				start: headerSize + newSizeofcmds,
+				length: linkeditOffset - (headerSize + newSizeofcmds),
+			}).execute()
 
 			this.#blobFd = openSync(this.#options.blob, 'r')
-			copyRange(this.#blobFd, this.#destFd, 0, blobSize)
+			new FileCopier({
+				source: this.#blobFd,
+				target: this.#destFd,
+				start: 0,
+				length: blobSize,
+			}).execute()
 			closeSync(this.#blobFd)
 			this.#blobFd = undefined
 
@@ -1405,7 +1471,12 @@ export class Injection {
 			if (blobPadding > 0) {
 				writeSync(this.#destFd, Buffer.alloc(blobPadding))
 			}
-			copyRange(this.#srcFd, this.#destFd, linkeditOffset, linkeditSize)
+			new FileCopier({
+				source: this.#srcFd,
+				target: this.#destFd,
+				start: linkeditOffset,
+				length: linkeditSize,
+			}).execute()
 
 			closeSync(this.#destFd)
 			this.#destFd = undefined

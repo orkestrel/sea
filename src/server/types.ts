@@ -118,6 +118,122 @@ export interface SEAShellOptions {
 	readonly signal?: AbortSignal
 }
 
+// === File
+
+/**
+ * Configures one append of a source file onto a target file.
+ *
+ * @remarks
+ * `target` — path of the file to append to. Created when it does not exist.
+ * `source` — path of the file whose bytes are appended.
+ * `chunk`  — read and append chunk size in bytes. Default: 4 MB (`4 * 1024 * 1024`).
+ * A smaller value bounds memory use and exercises the streaming loop in tests.
+ *
+ * A caller that resolves the options through `resolveOptions` refuses a missing
+ * or non-string `target` or `source`, and a `chunk` that is not a positive
+ * integer, with a `SEAError` whose code is `'STATE'`.
+ */
+export interface FileAppenderOptions {
+	readonly target: string
+	readonly source: string
+	readonly chunk?: number
+}
+
+/**
+ * Represents the owner of the read cursor of one file append.
+ *
+ * @remarks
+ * Streams `source` onto `target` in `chunk`-sized reads, so a multi-hundred-megabyte
+ * blob is never fully buffered. One instance serves one append: its cursor is
+ * instance state and `execute()` restarts it from byte zero.
+ */
+export interface FileAppenderInterface {
+	/**
+	 * Appends every byte of `source` onto `target`.
+	 *
+	 * @remarks
+	 * A read that returns zero bytes ends the append, which is the normal end-of-file
+	 * signal for a source that shrank between the size read and the copy.
+	 *
+	 * @throws Error from `node:fs` when `source` cannot be opened or read, or when `target` cannot be appended to
+	 */
+	execute(): void
+}
+
+/**
+ * Configures one copy of a byte range between two open file descriptors.
+ *
+ * @remarks
+ * `source` — open, readable file descriptor to copy from.
+ * `target` — open, writable file descriptor to copy to. Bytes land at the descriptor's current position.
+ * `start`  — byte offset in `source` where the range begins.
+ * `length` — number of bytes to copy. A value of `0` or less copies nothing.
+ * `chunk`  — read and write chunk size in bytes. Default: 4 MB (`4 * 1024 * 1024`).
+ *
+ * A caller that resolves the options through `resolveOptions` refuses a descriptor,
+ * `start`, or `length` that is not a number, and a `chunk` that is not a positive
+ * integer, with a `SEAError` whose code is `'STATE'`.
+ */
+export interface FileCopierOptions {
+	readonly source: number
+	readonly target: number
+	readonly start: number
+	readonly length: number
+	readonly chunk?: number
+}
+
+/**
+ * Represents the owner of the position and remaining count of one range copy.
+ *
+ * @remarks
+ * One instance serves one range: its position and remaining count are instance
+ * state, and `execute()` restarts them from `start` and `length`.
+ */
+export interface FileCopierInterface {
+	/**
+	 * Copies `length` bytes from `source`, beginning at `start`, onto `target`.
+	 *
+	 * @throws SEAError with code `'OUTPUT'` when `source` ends before `length` bytes have been copied
+	 * @throws Error from `node:fs` when a descriptor cannot be read from or written to
+	 */
+	execute(): void
+}
+
+/**
+ * Configures the patch of one sentinel fuse inside an executable.
+ *
+ * @remarks
+ * `executable` — path of the executable to patch in place.
+ * `fuse`       — sentinel fuse string, without its `:0` or `:1` suffix.
+ *
+ * A caller that resolves the options through `resolveOptions` refuses a missing
+ * or non-string `executable` or `fuse` with a `SEAError` whose code is `'STATE'`.
+ */
+export interface FusePatcherOptions {
+	readonly executable: string
+	readonly fuse: string
+}
+
+/**
+ * Represents the owner of the scan cursor of one sentinel fuse patch.
+ *
+ * @remarks
+ * Searches the executable in 64 MB chunks with overlap, so any file size is
+ * handled without buffering the whole file. One instance serves one patch: its
+ * cursor is instance state and `execute()` restarts it from byte zero.
+ */
+export interface FusePatcherInterface {
+	/**
+	 * Flips the sentinel fuse from `:0` to `:1`, and leaves a fuse that already reads `:1` untouched.
+	 *
+	 * @throws SEAError with code `'FUSE'` when the fuse is not found in the executable
+	 * @throws SEAError with code `'FUSE'` when the fuse value cannot be read
+	 * @throws SEAError with code `'FUSE'` when the fuse carries a value other than `:0` or `:1`
+	 * @throws Error from `node:fs` when the executable cannot be opened for reading and writing
+	 */
+	execute(): void
+}
+
 // === Injector
 
 /**
@@ -272,8 +388,14 @@ export interface PESection {
  * `resource`   — resource identifier (for example `"NODE_SEA_BLOB"`).
  * `blob`       — absolute path to the data file to inject.
  * `fuse`       — when set, patches the fuse from `:0` to `:1` after injection.
- * `macho`      — Mach-O specific options; `segment` defaults to `"NODE_SEA"`.
+ * `macho`      — Mach-O specific options group; its `segment` defaults to `"NODE_SEA"`.
  * `overwrite`  — replace an existing resource with the same name. Default: `true`.
+ *
+ * A caller that resolves the options through `resolveOptions` refuses a missing
+ * or non-string `executable`, `resource`, or `blob`, a non-string `fuse`, a
+ * `macho` group that is not an object or whose `segment` is not a string, and a
+ * non-boolean `overwrite` with a `SEAError` whose code is `'STATE'`. It resolves
+ * `overwrite` to `true` and `macho.segment` to `"NODE_SEA"` when omitted.
  */
 export interface InjectorOptions {
 	readonly executable: string
@@ -306,6 +428,30 @@ export interface InjectorInterface {
 	readonly format: ExecutableFormat
 	/** Injects the resource data into the executable. */
 	inject(): void
+}
+
+/**
+ * Represents the owner of the resource and layout cursors of one executable injection.
+ *
+ * @remarks
+ * Takes {@link InjectorOptions} and reads the executable format from the file's
+ * magic bytes. It injects the blob into a PE, ELF, or Mach-O executable with
+ * streaming file I/O, then patches the sentinel fuse when `fuse` is set, and
+ * recomputes the PE checksum last so it covers the fuse mutation. One instance
+ * serves one injection: its cursors are instance state.
+ */
+export interface InjectionInterface {
+	/**
+	 * Injects the blob into the executable in place, patches the sentinel fuse, and refreshes the PE checksum.
+	 *
+	 * @throws SEAError with code `'FORMAT'` when the executable is malformed, of an unknown or unsupported format, or of an unsupported layout for its format
+	 * @throws SEAError with code `'ROOM'` when the executable has no room for the new section entry or load command, or an unsupported `__LINKEDIT` layout
+	 * @throws SEAError with code `'INJECT'` when the resource already exists and `overwrite` is `false`, when a PE resource RVA cannot be resolved, when the Mach-O load command size does not match, when the Mach-O section is missing after the write, or when the injected ELF note is not reachable through a mapped segment
+	 * @throws SEAError with code `'OUTPUT'` when the blob range cannot be copied because the source ends early, or when finalizing the executable fails
+	 * @throws SEAError with code `'FUSE'` when the sentinel fuse patch fails
+	 * @throws Error from `node:fs` when the executable or the blob cannot be read or written
+	 */
+	execute(): void
 }
 
 // === Asset
@@ -565,7 +711,8 @@ export interface SEAWindowsSignOptions {
  * `duration`    — build time in milliseconds.
  * `compression` — compression manifest when directories were compressed.
  * `signed`      — whether the executable was code-signed.
- * `stripped`    — whether an existing signature was removed before signing.
+ * `stripped`    — whether the signature-strip step ran before injection. It is
+ * `true` on a Windows build even when the copied binary carried no signature.
  * `terminal`    — `true` when a console window is retained, `false` for a
  * GUI-subsystem build; `undefined` on non-Windows platforms.
  */
@@ -600,4 +747,84 @@ export interface SEAInterface {
 	execute(): Promise<SEAResult>
 	/** Tears down the emitter. */
 	destroy(): void
+}
+
+/**
+ * Represents the result of assembling the executable of a SEA build.
+ *
+ * @remarks
+ * `executable` — absolute path to the finalized output binary.
+ * `signed`     — whether the executable was code-signed.
+ * `stripped`   — whether the signature-strip step ran before injection. It is
+ * `true` on a Windows build even when the copied binary carried no signature.
+ * `terminal`   — `true` when a console window is retained, `false` for a
+ * GUI-subsystem build; `undefined` unless the build host is Windows and the
+ * copied binary is a PE executable.
+ */
+export interface SEAAssemblyResult {
+	readonly executable: string
+	readonly signed: boolean
+	readonly stripped: boolean
+	readonly terminal?: boolean
+}
+
+/**
+ * Configures the collaborators one SEA construction shares with its owning build.
+ *
+ * @remarks
+ * `emitter` — the build's emitter. The construction emits `compress`, `progress`,
+ * and `assemble` on it and never destroys it.
+ *
+ * A caller that resolves the options through `resolveOptions` refuses a missing
+ * `emitter` with a `SEAError` whose code is `'STATE'`. The build's `SEAOptions`
+ * stay the constructor's primary input. The construction reads the abort
+ * `signal` from them, so the hooks in `on` and `error` are the owning build's
+ * alone and the construction reads neither.
+ */
+export interface SEAConstructionOptions {
+	readonly emitter: EmitterInterface<SEAEventMap>
+}
+
+/**
+ * Represents the owner of the progress and assembly state of one SEA build.
+ *
+ * @remarks
+ * Compresses the configured directories, then assembles the executable through
+ * copy, strip, inject, sign, and verify in a sibling temporary file. One
+ * instance serves one build: its progress tallies and its signed, stripped, and
+ * terminal facts are instance state.
+ */
+export interface SEAConstructionInterface {
+	/**
+	 * Compresses every existing configured directory and emits `progress` after each file and `compress` once.
+	 *
+	 * @remarks
+	 * Emits `compress` with `undefined` and returns `undefined` when no compression
+	 * paths are configured. A configured path that does not exist is skipped.
+	 *
+	 * @param root - Path of the build root that the configured compression paths resolve against
+	 * @returns The manifest of every compressed asset, or `undefined` when nothing is configured to compress
+	 * @throws SEAError with code `'ASSET'` when a compression path resolves outside `root`
+	 * @throws SEAError with code `'OUTPUT'` when a compressed output path is an existing symlink
+	 * @throws SEAError with code `'ABORT'` when the build was aborted
+	 */
+	compress(root: string): SEACompressionManifest | undefined
+	/**
+	 * Assembles the output executable from the running Node binary and the SEA blob, and emits `assemble`.
+	 *
+	 * @remarks
+	 * Works in a sibling temporary file. A failure removes that file and leaves the
+	 * prior output untouched; success moves it over the final path.
+	 *
+	 * @param root - Path of the build root that the configured output directory resolves against
+	 * @param blob - Absolute path of the generated SEA blob to inject
+	 * @returns The finalized executable path with its signed, stripped, and terminal facts
+	 * @throws SEAError with code `'PLATFORM'` when the host platform is not supported
+	 * @throws SEAError with code `'ABORT'` when the build was aborted
+	 * @throws SEAError with code `'SIGN'` when stripping, signing, or verifying the signature fails
+	 * @throws SEAError with code `'FORMAT'` when stripping the PE signature or reading the executable format fails, or when injecting the blob fails
+	 * @throws SEAError with code `'ROOM'`, `'INJECT'`, or `'FUSE'` when injecting the blob fails
+	 * @throws SEAError with code `'OUTPUT'` when copying the blob range or finalizing the executable fails
+	 */
+	assemble(root: string, blob: string): SEAAssemblyResult
 }

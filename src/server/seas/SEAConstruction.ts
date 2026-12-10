@@ -1,9 +1,23 @@
-import type { Emitter } from '@orkestrel/emitter'
-import type { SEACompressionManifest, SEAEventMap, SEAOptions } from '../types.js'
+import type { EmitterInterface } from '@orkestrel/emitter'
+import type {
+	SEAAssemblyResult,
+	SEACompressionManifest,
+	SEAConstructionInterface,
+	SEAConstructionOptions,
+	SEAEventMap,
+	SEAOptions,
+} from '../types.js'
 import { chmodSync, copyFileSync, existsSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { isError } from '@orkestrel/contract'
+import {
+	isError,
+	isFunction,
+	isObject,
+	optionFaultToError,
+	requiredOption,
+	resolveOptions,
+} from '@orkestrel/contract'
 import {
 	SEA_BLOB_RESOURCE,
 	SEA_SENTINEL_FUSE,
@@ -13,7 +27,9 @@ import {
 import {
 	buildSignCommand,
 	compressDirectory,
+	computeCompressionSize,
 	ensureContained,
+	ensureNotAborted,
 	executeShell,
 	finalizeExecutable,
 	isCompressible,
@@ -26,23 +42,56 @@ import {
 import { SEAError } from '../errors.js'
 import { Injector } from '../injectors/Injector.js'
 
-/** Owns the progress and assembly state of one SEA build. */
-export class SEAConstruction {
+/**
+ * Compresses the configured directories and assembles the executable of one SEA build.
+ *
+ * @remarks
+ * `compress` Brotli-compresses every existing configured directory and reports each
+ * file on the build's emitter. `assemble` copies the running Node binary into a
+ * sibling temporary file, strips, injects, signs, and verifies it there, and moves
+ * the finished file over the final path. The abort `signal` is read from the build's
+ * options, and the emitter is the build's own and is never destroyed here.
+ *
+ * @param options - SEA build options the construction reads: the output name, the entry point, the output directory, and the optional compression, Windows, `signal`, and `timeout` settings
+ * @param collaborators - The collaborators the build shares with the construction: its emitter
+ * @throws SEAError with code `'STATE'` when `collaborators.emitter` is missing or is not an emitter
+ *
+ * @example
+ * ```ts
+ * const emitter = createEmitter<SEAEventMap>()
+ * const construction = new SEAConstruction(
+ *     { name: 'myapp', entry: { path: 'dist/server/serve.cjs' }, output: 'dist/sea' },
+ *     { emitter },
+ * )
+ * const manifest = construction.compress(process.cwd()) // undefined: no compression paths
+ * ```
+ */
+export class SEAConstruction implements SEAConstructionInterface {
 	readonly #options: SEAOptions
-	readonly #emitter: Emitter<SEAEventMap>
-	readonly #check: () => void
+	readonly #emitter: EmitterInterface<SEAEventMap>
 	#total = 0
-	#original = 0
-	#compressed = 0
 	#current = 0
 	#signed = false
 	#stripped = false
 	#terminal: boolean | undefined
 
-	constructor(options: SEAOptions, emitter: Emitter<SEAEventMap>, check: () => void) {
+	constructor(options: SEAOptions, collaborators: SEAConstructionOptions) {
+		const resolved = resolveOptions(
+			collaborators,
+			{
+				emitter: requiredOption(
+					(value): value is EmitterInterface<SEAEventMap> =>
+						isObject(value) && 'emit' in value && isFunction(value.emit),
+				),
+			},
+			{
+				door: 'SEAConstruction',
+				refuse: (fault) =>
+					new SEAError('STATE', optionFaultToError(fault, 'SEAConstruction').message),
+			},
+		)
 		this.#options = options
-		this.#emitter = emitter
-		this.#check = check
+		this.#emitter = resolved.emitter
 	}
 
 	compress(root: string): SEACompressionManifest | undefined {
@@ -52,11 +101,14 @@ export class SEAConstruction {
 			return undefined
 		}
 
+		this.#total = 0
+		this.#current = 0
+
 		const directories: string[] = []
 		for (const path of compression.paths) {
 			const candidate = resolve(root, path)
 			if (!existsSync(candidate)) continue
-			this.#check()
+			ensureNotAborted(this.#options.signal)
 			const directory = ensureContained(root, path)
 			directories.push(directory)
 			this.#total += walkDirectory(directory).filter(isCompressible).length
@@ -65,7 +117,7 @@ export class SEAConstruction {
 		const assets: Array<SEACompressionManifest['assets'][number]> = []
 
 		for (const directory of directories) {
-			this.#check()
+			ensureNotAborted(this.#options.signal)
 			const manifest = compressDirectory(directory, compression, (result) => {
 				this.#current += 1
 				this.#emitter.emit('progress', {
@@ -75,17 +127,14 @@ export class SEAConstruction {
 				})
 			})
 			assets.push(...manifest.assets)
-			this.#original += manifest.total.original
-			this.#compressed += manifest.total.compressed
 		}
 
 		const manifest: SEACompressionManifest = {
 			assets,
-			total: {
-				original: this.#original,
-				compressed: this.#compressed,
-				ratio: this.#original > 0 ? this.#compressed / this.#original : 0,
-			},
+			total: computeCompressionSize(
+				assets.reduce((sum, asset) => sum + asset.size.original, 0),
+				assets.reduce((sum, asset) => sum + asset.size.compressed, 0),
+			),
 		}
 
 		this.#emitter.emit('compress', manifest)
@@ -94,10 +143,7 @@ export class SEAConstruction {
 
 	// Assembles through strip, inject, sign, and verify in a sibling temporary file.
 	// A failure removes that temporary file and preserves the prior output.
-	assemble(
-		root: string,
-		blob: string,
-	): { executable: string; signed: boolean; stripped: boolean; terminal?: boolean } {
+	assemble(root: string, blob: string): SEAAssemblyResult {
 		const platform = resolvePlatform()
 		if (platform === undefined) {
 			throw new SEAError('PLATFORM', `Unsupported platform: ${process.platform}`, {
@@ -117,12 +163,12 @@ export class SEAConstruction {
 
 		try {
 			if (process.platform === 'darwin') {
-				this.#check()
+				ensureNotAborted(this.#options.signal)
 				copyFileSync(process.execPath, temp)
 				chmodSync(temp, 0o755)
 
 				if (platform.remove !== undefined) {
-					this.#check()
+					ensureNotAborted(this.#options.signal)
 					try {
 						executeShell([...platform.remove, temp], shell)
 					} catch (thrown: unknown) {
@@ -133,7 +179,7 @@ export class SEAConstruction {
 					this.#stripped = true
 				}
 
-				this.#check()
+				ensureNotAborted(this.#options.signal)
 				const injector = new Injector({
 					executable: temp,
 					resource: SEA_BLOB_RESOURCE,
@@ -144,7 +190,7 @@ export class SEAConstruction {
 				injector.inject()
 
 				if (platform.sign !== undefined) {
-					this.#check()
+					ensureNotAborted(this.#options.signal)
 					try {
 						executeShell([...platform.sign, temp], shell)
 					} catch (thrown: unknown) {
@@ -154,7 +200,7 @@ export class SEAConstruction {
 					}
 
 					if (platform.verify !== undefined) {
-						this.#check()
+						ensureNotAborted(this.#options.signal)
 						try {
 							executeShell([...platform.verify, temp], shell)
 						} catch (thrown: unknown) {
@@ -167,7 +213,7 @@ export class SEAConstruction {
 					this.#signed = true
 				}
 			} else if (process.platform === 'win32') {
-				this.#check()
+				ensureNotAborted(this.#options.signal)
 				copyFileSync(process.execPath, temp)
 
 				stripPESignature(temp)
@@ -179,7 +225,7 @@ export class SEAConstruction {
 					patchPESubsystem(temp, value)
 				}
 
-				this.#check()
+				ensureNotAborted(this.#options.signal)
 				const injector = new Injector({
 					executable: temp,
 					resource: SEA_BLOB_RESOURCE,
@@ -190,7 +236,7 @@ export class SEAConstruction {
 
 				const sign = this.#options.windows?.sign
 				if (sign !== undefined) {
-					this.#check()
+					ensureNotAborted(this.#options.signal)
 					// Resolve the certificate file against the SAME base #validate
 					// checked existence against — buildSignCommand's argv is passed
 					// through executeShell without a cwd, so a relative sign.file would
@@ -206,7 +252,7 @@ export class SEAConstruction {
 					this.#signed = true
 
 					if (platform.verify !== undefined) {
-						this.#check()
+						ensureNotAborted(this.#options.signal)
 						try {
 							executeShell([...platform.verify, temp], shell)
 						} catch {
@@ -215,11 +261,11 @@ export class SEAConstruction {
 					}
 				}
 			} else {
-				this.#check()
+				ensureNotAborted(this.#options.signal)
 				copyFileSync(process.execPath, temp)
 				chmodSync(temp, 0o755)
 
-				this.#check()
+				ensureNotAborted(this.#options.signal)
 				const injector = new Injector({
 					executable: temp,
 					resource: SEA_BLOB_RESOURCE,

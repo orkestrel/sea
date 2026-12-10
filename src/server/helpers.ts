@@ -1,5 +1,6 @@
 import type {
 	ELFNoteHeader,
+	ExecutableFormat,
 	SEABlobOptions,
 	SEABrotliOptions,
 	SEACompressionHandler,
@@ -36,13 +37,13 @@ import {
 	BROTLI_EXTENSION,
 	DEFAULT_ENTRY_FORMAT,
 	DEFAULT_SEA_COMPRESSION_QUALITY,
+	ELF_MAGIC,
+	MACHO_MAGIC_64,
+	PE_MAGIC,
 	SEA_COMPRESSION_MODE_VALUES,
 	SEA_PLATFORMS,
 	SKIP_EXTENSIONS,
 } from './constants.js'
-import { FileAppender } from './FileAppender.js'
-import { FileCopier } from './FileCopier.js'
-import { FusePatcher } from './FusePatcher.js'
 import { SEAError, ShellError } from './errors.js'
 
 // === Platform Helpers
@@ -80,6 +81,31 @@ export function isPlatformSupported(platform?: string): boolean {
 export function ensureExists(path: string, message: string, code?: SEAErrorCode): void {
 	if (!existsSync(path)) {
 		throw new SEAError(code ?? 'STATE', message, { path })
+	}
+}
+
+/**
+ * Asserts that a build's abort signal has not fired, throwing a coded {@link SEAError} if it has.
+ *
+ * @remarks
+ * Throws a `SEAError` rather than the signal's own reason, because
+ * `AbortSignal.throwIfAborted()` throws `signal.reason`, which carries no `SEAError` code.
+ * An omitted `signal` never aborts.
+ *
+ * @param signal - Abort signal of the owning build. Default: none, which never aborts.
+ * @throws SEAError with code `'ABORT'` when `signal` has already been aborted
+ *
+ * @example
+ * ```ts
+ * const controller = new AbortController()
+ * ensureNotAborted(controller.signal) // returns
+ * controller.abort()
+ * ensureNotAborted(controller.signal) // throws SEAError('ABORT', ...)
+ * ```
+ */
+export function ensureNotAborted(signal?: AbortSignal): void {
+	if (signal?.aborted === true) {
+		throw new SEAError('ABORT', 'SEA build aborted')
 	}
 }
 
@@ -409,28 +435,6 @@ export function writeU64(fd: number, offset: number, value: bigint): void {
 }
 
 /**
- * Appends a source file to a target file, streaming in fixed-size chunks.
- *
- * @remarks
- * Reads `source` in `chunk`-sized reads and appends each chunk to `target`, so
- * a multi-hundred-megabyte blob is never fully buffered. A read returning zero
- * bytes ends the copy, which is the normal end-of-file signal for a source that
- * shrank between the size read and the copy.
- *
- * @param target - Path of the file to append to
- * @param source - Path of the file to append
- * @param chunk - Read/append chunk size in bytes. Default: 4 MB.
- *
- * @example
- * ```ts
- * appendFile('dist/sea/app', 'dist/sea/sea-prep.blob')
- * ```
- */
-export function appendFile(target: string, source: string, chunk = 4 * 1024 * 1024): void {
-	new FileAppender().execute(target, source, chunk)
-}
-
-/**
  * Truncates a NUL-padded binary name field at its first NUL character.
  *
  * @remarks
@@ -449,6 +453,82 @@ export function appendFile(target: string, source: string, chunk = 4 * 1024 * 10
 export function stripTrailingNulls(value: string): string {
 	const index = value.indexOf('\0')
 	return index === -1 ? value : value.slice(0, index)
+}
+
+/**
+ * Reads the executable format of a file from its first four magic bytes.
+ *
+ * @remarks
+ * Recognizes a PE file by its 16-bit little-endian `MZ` magic, an ELF file by its
+ * 32-bit big-endian magic, and a 64-bit little-endian thin Mach-O file by its
+ * 32-bit little-endian magic. A fat or universal Mach-O file, and a 32-bit or
+ * big-endian thin Mach-O file, each carry their own refusal message. A file
+ * shorter than four bytes is refused with code `'FORMAT'` before any magic is compared.
+ *
+ * @param executable - Path to the executable to inspect
+ * @returns The detected executable format
+ * @throws SEAError with code `'FORMAT'` when the file is shorter than four bytes
+ * @throws SEAError with code `'FORMAT'` when the file is a fat or universal Mach-O binary
+ * @throws SEAError with code `'FORMAT'` when the file is a 32-bit or big-endian thin Mach-O binary
+ * @throws SEAError with code `'FORMAT'` when the magic bytes match no supported format
+ * @throws Error from `node:fs` when `executable` cannot be opened for reading
+ *
+ * @example
+ * ```ts
+ * readExecutableFormat('dist/sea/myapp.exe') // 'pe'
+ * ```
+ */
+export function readExecutableFormat(executable: string): ExecutableFormat {
+	const fd = openSync(executable, 'r')
+	try {
+		const header = Buffer.alloc(4)
+		const bytesRead = readSync(fd, header, 0, 4, 0)
+		if (bytesRead < 4) {
+			throw new SEAError('FORMAT', 'Executable is shorter than four bytes', {
+				executable,
+				size: bytesRead,
+			})
+		}
+		const magic16 = header.readUInt16LE(0)
+		const magic32 = header.readUInt32BE(0)
+		const magic32le = header.readUInt32LE(0)
+
+		if (magic16 === PE_MAGIC) return 'pe'
+		if (magic32 === ELF_MAGIC) return 'elf'
+		if (magic32le === MACHO_MAGIC_64) return 'macho'
+
+		// Fat/universal Mach-O (either byte order) — dedicated message so
+		// callers know exactly why: injection only handles thin binaries.
+		if (magic32 === 0xcafebabe || magic32 === 0xbebafeca) {
+			throw new SEAError(
+				'FORMAT',
+				'Mach-O universal/fat binaries are not supported; provide a thin arm64 or x86_64 binary',
+				{ executable, magic: magic32 },
+			)
+		}
+
+		// 32-bit or big-endian thin Mach-O (magic 0xfeedface / 0xcefaedfe) —
+		// only 64-bit little-endian Mach-O (0xfeedfacf) is supported.
+		if (
+			magic32le === 0xfeedface ||
+			magic32le === 0xcefaedfe ||
+			magic32 === 0xfeedface ||
+			magic32 === 0xcefaedfe
+		) {
+			throw new SEAError('FORMAT', 'Only 64-bit little-endian Mach-O is supported', {
+				executable,
+				magic: magic32,
+			})
+		}
+
+		throw new SEAError(
+			'FORMAT',
+			`Unknown executable format (magic: 0x${magic32.toString(16).padStart(8, '0')})`,
+			{ executable, magic: magic32 },
+		)
+	} finally {
+		closeSync(fd)
+	}
 }
 
 // === PE Helpers
@@ -992,66 +1072,6 @@ export function buildELFNoteHeader(resource: string, blobSize: number): ELFNoteH
 
 	const alignedDescSize = alignELFNoteSize(blobSize)
 	return { header, total: header.length + alignedDescSize }
-}
-
-/**
- * Copies a byte range from one open file descriptor to another, streaming in
- * fixed-size chunks instead of buffering the whole range in memory.
- *
- * @remarks
- * Reads `length` bytes from `source` starting at file offset `start`, in
- * `chunk`-sized reads, and writes each chunk to `target` with a `null`
- * write position so writes land sequentially at `target`'s current file
- * position (rather than at `start`, which is meaningless for `target`). A
- * short read from `source` (fewer bytes returned than requested, including
- * `0` before `length` is exhausted) is treated as a genuine failure and
- * throws rather than silently writing a truncated range.
- *
- * @param source - Open, readable file descriptor to copy from
- * @param target - Open, writable file descriptor to copy to
- * @param start - Byte offset in `source` to begin reading from
- * @param length - Number of bytes to copy; `0` is a no-op
- * @param chunk - Read/write chunk size in bytes, for tuning memory use and
- * exercising the streaming loop in tests. Default: 4 MB.
- * @throws SEAError with code `'OUTPUT'` when `source` is exhausted before
- * `length` bytes have been copied
- *
- * @example
- * ```ts
- * const srcFd = openSync('big.bin', 'r')
- * const dstFd = openSync('out.bin', 'w')
- * copyRange(srcFd, dstFd, 1024, 4096)
- * ```
- */
-export function copyRange(
-	source: number,
-	target: number,
-	start: number,
-	length: number,
-	chunk = 4 * 1024 * 1024,
-): void {
-	new FileCopier().execute(source, target, start, length, chunk)
-}
-
-// === SEA Helpers
-
-/**
- * Patches the sentinel fuse in a binary from `:0` to `:1`.
- *
- * @remarks
- * Searches the file in 64 MB chunks with overlap to handle any file size. The fuse
- * signals to the Node.js runtime that a SEA blob is present. The `Injector` class
- * normally applies this patch, and it stays available standalone for a build that
- * injects the PE resource natively instead.
- *
- * @param executable - Absolute path to the executable
- * @param fuse - Sentinel fuse string (without the `:0` suffix)
- * @throws SEAError with code `'FUSE'` when the fuse value cannot be read
- * @throws SEAError with code `'FUSE'` when the fuse carries a value other than `:0` or `:1`
- * @throws SEAError with code `'FUSE'` when the fuse is not found in the executable
- */
-export function patchSentinelFuse(executable: string, fuse: string): void {
-	new FusePatcher().execute(executable, fuse)
 }
 
 // === Runtime Helpers

@@ -1,11 +1,59 @@
+import type { FusePatcherInterface, FusePatcherOptions } from './types.js'
 import { openSync, readSync, writeSync, closeSync } from 'node:fs'
+import {
+	isString,
+	optionFaultToError,
+	requiredOption,
+	resolveOptionFields,
+} from '@orkestrel/contract'
 import { SEAError } from './errors.js'
 
-/** Owns the cursor of one patchSentinelFuse operation. */
-export class FusePatcher {
+/**
+ * Patches the sentinel fuse in an executable from `:0` to `:1`.
+ *
+ * @remarks
+ * Searches the file in 64 MB chunks with overlap to handle any file size. The fuse
+ * signals to the Node.js runtime that a SEA blob is present. An `Injection` applies
+ * this patch after injecting, and the class stays available standalone for a build
+ * that injects the resource natively instead. One instance serves one patch: its
+ * cursor is instance state and `execute()` restarts it from byte zero.
+ *
+ * @param options - Fuse patcher options: the executable path and the sentinel fuse string
+ * @throws SEAError with code `'STATE'` when `executable` or `fuse` is missing or not a string
+ *
+ * @example
+ * ```ts
+ * const patcher = new FusePatcher({
+ *     executable: 'dist/sea/myapp',
+ *     fuse: 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2',
+ * })
+ * patcher.execute()
+ * ```
+ */
+export class FusePatcher implements FusePatcherInterface {
+	readonly #executable: string
+	readonly #fuse: string
 	#offset = 0
 
-	execute(executable: string, fuse: string): void {
+	constructor(options: FusePatcherOptions) {
+		const resolved = resolveOptionFields(
+			options,
+			{
+				executable: requiredOption(isString),
+				fuse: requiredOption(isString),
+			},
+			{
+				door: 'FusePatcher',
+				refuse: (fault) => new SEAError('STATE', optionFaultToError(fault, 'FusePatcher').message),
+			},
+		)
+		this.#executable = resolved.executable
+		this.#fuse = resolved.fuse
+	}
+
+	execute(): void {
+		const executable = this.#executable
+		const fuse = this.#fuse
 		const fd = openSync(executable, 'r+')
 		try {
 			const needle = Buffer.from(fuse, 'utf-8')

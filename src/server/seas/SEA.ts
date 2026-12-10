@@ -15,6 +15,7 @@ import {
 	buildSignCommand,
 	ensureContained,
 	ensureExists,
+	ensureNotAborted,
 	ensureSafeKey,
 	ensureSafeName,
 	executeShell,
@@ -88,20 +89,20 @@ export class SEA implements SEAInterface {
 
 		this.#status = 'active'
 		const start = Date.now()
-		const root = this.#options.root ?? process.cwd()
+		const root = resolve(this.#options.root ?? process.cwd())
 
 		try {
-			this.#check()
+			ensureNotAborted(this.#options.signal)
 			this.#validate(root)
 
-			this.#check()
-			const construction = new SEAConstruction(this.#options, this.#emitter, () => this.#check())
+			ensureNotAborted(this.#options.signal)
+			const construction = new SEAConstruction(this.#options, { emitter: this.#emitter })
 			const compression = construction.compress(root)
 
-			this.#check()
+			ensureNotAborted(this.#options.signal)
 			const blob = this.#buildBlob(root, compression)
 
-			this.#check()
+			ensureNotAborted(this.#options.signal)
 			const assembled = construction.assemble(root, blob)
 			const size = statSync(assembled.executable).size
 			const duration = Date.now() - start
@@ -129,13 +130,6 @@ export class SEA implements SEAInterface {
 
 	destroy(): void {
 		this.#emitter.destroy()
-	}
-
-	// Throws SEAError('ABORT', ...) when the caller's signal has fired.
-	#check(): void {
-		if (this.#options.signal?.aborted === true) {
-			throw new SEAError('ABORT', 'SEA build aborted')
-		}
 	}
 
 	// Validates every asset key/path and compression path before any work runs.
