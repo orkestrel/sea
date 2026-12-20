@@ -16,6 +16,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import {
 	buildMatrixSubjects,
+	buildMatrixTransitions,
 	filterMatrixDistinct,
 	parseMatrix,
 	resolveMatrix,
@@ -1006,10 +1007,15 @@ const SEA_MATRIX_FILE = new URL('tests/fixtures/matrices/sea.md', resolveRoot(im
 const SIGNING_MATRIX_FILE = new URL('tests/fixtures/matrices/signing.md', resolveRoot(import.meta))
 
 /** Lists all lifecycle states modeled for `SEA`. */
-export const SEA_STATES: readonly string[] = Object.freeze(['idle', 'done', 'error', 'destroyed'])
+export const SEA_STATES: readonly SEALifecycleState[] = Object.freeze([
+	'idle',
+	'done',
+	'error',
+	'destroyed',
+])
 
 /** Lists all lifecycle events modeled for `SEA`. */
-export const SEA_OPERATIONS: readonly string[] = Object.freeze([
+export const SEA_OPERATIONS: readonly SEALifecycleEvent[] = Object.freeze([
 	'executeValid',
 	'executeInvalid',
 	'executeAborted',
@@ -1284,43 +1290,11 @@ export class SEAScenarioContext {
 	}
 }
 
-function narrowSEAState(value: string): SEALifecycleState {
-	if (value === 'idle' || value === 'done' || value === 'error' || value === 'destroyed') {
-		return value
-	}
-	throw new Error(`Invalid SEA state: ${value}`)
-}
-
-function narrowSEAEvent(value: string): SEALifecycleEvent {
-	if (
-		value === 'executeValid' ||
-		value === 'executeInvalid' ||
-		value === 'executeAborted' ||
-		value === 'destroy'
-	) {
-		return value
-	}
-	throw new Error(`Invalid SEA event: ${value}`)
-}
-
 /** Builds typed `StateTransition` records for all 16 `(from × event)` cells in `sea.md`. */
 export function buildSEATransitions(): ReadonlyArray<
 	StateTransition<SEALifecycleState, SEALifecycleEvent>
 > {
-	const matrix = readSEAMatrix()
-	return SEA_STATES.flatMap((fromValue) =>
-		SEA_OPERATIONS.map((eventValue) => {
-			const from = narrowSEAState(fromValue)
-			const event = narrowSEAEvent(eventValue)
-			const resolved = resolveMatrix(matrix, { from, event }, 'today')
-			return {
-				name: `${from} --(${event})--> ${String(resolved.to)}`,
-				from,
-				event,
-				to: narrowSEAState(String(resolved.to)),
-			}
-		}),
-	)
+	return buildMatrixTransitions(readSEAMatrix(), SEA_STATES, SEA_OPERATIONS, 'today')
 }
 
 /** Builds executable `StateScenario` records covering all 16 `SEA` transitions. */
